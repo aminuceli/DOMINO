@@ -6,6 +6,10 @@
 <meta name="theme-color" content="#0d3d24">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dominó">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
 <title>Dominó Brasileiro 🁫</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🁫</text></svg>">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -14,7 +18,8 @@
 <style>
 :root{--A:#3aa0ff;--B:#ff5d6c;--gold:#ffcc4d;--wood1:#6b3e1f;--wood2:#3b200d;--glass:rgba(0,0,0,.28)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
-html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;color:#fff;font-family:'Nunito',system-ui,sans-serif}
+html,body{margin:0;height:100%;overflow:hidden;overscroll-behavior:none;color:#fff;font-family:'Nunito',system-ui,sans-serif;touch-action:manipulation;-webkit-text-size-adjust:100%}
+html{background:#06200f}
 body{background:radial-gradient(ellipse at 50% 38%,#2c9a5f 0%,#16653c 42%,#0a3320 78%,#06200f 100%)}
 body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.18;
  background-image:radial-gradient(rgba(255,255,255,.25) 1px,transparent 1px);background-size:4px 4px}
@@ -76,7 +81,8 @@ details.rules li{margin:5px 0}
 .seat.off{opacity:.5}
 
 /* ---------- jogo ---------- */
-#game{flex-direction:column}
+#game{flex-direction:column;padding-left:env(safe-area-inset-left);padding-right:env(safe-area-inset-right)}
+#home,#lobby{padding-top:calc(20px + env(safe-area-inset-top));padding-bottom:calc(20px + env(safe-area-inset-bottom))}
 .score{display:flex;align-items:stretch;gap:6px;padding:calc(6px + env(safe-area-inset-top)) 8px 6px;
  background:linear-gradient(var(--wood1),var(--wood2));box-shadow:0 4px 12px rgba(0,0,0,.5);z-index:5}
 .team{flex:1;min-width:0;border-radius:12px;padding:5px 8px;background:rgba(0,0,0,.25);border:2px solid transparent}
@@ -238,6 +244,36 @@ details.rules li{margin:5px 0}
 .sw.on{background:#2fbf6a} .sw.on::after{left:27px}
 .opt input[type=range]{flex:1;accent-color:var(--gold);height:28px}
 .musicbtn{position:fixed;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:9}
+.fsbtn{position:fixed;left:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:9}
+.ioshelp ol{text-align:left;font-weight:800;line-height:1.5;padding-left:22px}
+.ioshelp .shr{display:inline-block;background:#fff;color:#1f7fe0;border-radius:6px;padding:0 5px;font-size:14px}
+.bone .bk{transition:transform .15s}
+/* celular deitado / telas baixas */
+@media (max-height:520px){
+  .score{padding-top:4px;padding-bottom:4px}
+  .team{padding:3px 8px} .team .dots{margin-top:1px}
+  .opp .av{width:34px;height:34px;font-size:16px;border-width:2px}
+  .opp .backs{display:none}
+  .opp.top{top:2px;flex-direction:row;gap:6px}
+  .me{padding-top:2px} .mebar{margin-bottom:2px} .mebar .av{width:28px;height:28px;font-size:13px}
+  .hand{padding:2px 0 4px;gap:4px} .toolbar .icon-btn{width:38px;height:38px;font-size:20px}
+  .me{display:grid;grid-template-columns:1fr auto;grid-template-areas:"bar tools" "hand hand";align-items:center}
+  .mebar{grid-area:bar} .hand{grid-area:hand} .toolbar{grid-area:tools}
+  .mcard{padding:10px} .mcard .big{font-size:36px} .mcard h2{font-size:20px}
+}
+/* computador */
+@media (hover:hover) and (pointer:fine){
+  .hand .tile.ok:hover{transform:translateY(-12px)}
+  .bone .bk:hover{transform:translateY(-4px)}
+  .btn:hover,.icon-btn:hover,.room:hover{filter:brightness(1.12)}
+}
+@media (min-width:900px){
+  .card,details.rules{max-width:440px}
+  .team .nm{font-size:16px} .dot{width:15px;height:15px}
+  .opp .av{width:56px;height:56px;font-size:24px} .opp .nm{font-size:14px;max-width:130px}
+  .status{font-size:17px}
+  .bone .bk{width:30px;height:54px}
+}
 .rain{position:fixed;top:-60px;font-size:34px;z-index:60;pointer-events:none;animation:fall linear forwards}
 @keyframes fall{to{transform:translateY(115vh) rotate(540deg)}}
 .offline{position:fixed;top:0;left:0;right:0;z-index:70;background:#e0394a;text-align:center;font-weight:900;padding:6px;display:none}
@@ -322,6 +358,7 @@ details.rules li{margin:5px 0}
       <button class="icon-btn" id="emoBtn">😂</button>
       <button class="icon-btn" id="msgBtn">💬</button>
       <button class="icon-btn" id="soundBtn">🔊</button>
+      <button class="icon-btn fsToggle" id="fsBtn">⛶</button>
       <button class="icon-btn" id="exitBtn">🚪</button>
     </div>
   </div>
@@ -341,6 +378,7 @@ details.rules li{margin:5px 0}
 </div>
 <audio id="bgm" preload="none"></audio>
 <button class="icon-btn musicbtn" id="homeSnd">🎵</button>
+<button class="icon-btn fsbtn fsToggle" id="homeFs">⛶</button>
 <div class="modal" id="modal"><div class="mcard" id="mcard"></div></div>
 <div class="toast" id="toast"></div>
 
@@ -388,7 +426,7 @@ const SFX = {
 function vibrate(p){ try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} }
 
 // ===================== utilidades =====================
-function show(id){ document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on', s.id===id)); const hb=document.getElementById('homeSnd'); if(hb) hb.style.display = id==='game' ? 'none' : ''; }
+function show(id){ document.querySelectorAll('.screen').forEach(s=>s.classList.toggle('on', s.id===id)); const hb=document.getElementById('homeSnd'); if(hb) hb.style.display = id==='game' ? 'none' : ''; const hf=document.getElementById('homeFs'); if(hf) hf.style.display = id==='game' ? 'none' : ''; }
 function toast(msg, ms=2200){ const t=$('#toast'); t.textContent=msg; t.classList.remove('on'); void t.offsetWidth; t.classList.add('on'); clearTimeout(t._h); t._h=setTimeout(()=>t.classList.remove('on'), ms); }
 function el(tag, cls, txt){ const e=document.createElement(tag); if(cls) e.className=cls; if(txt!=null) e.textContent=txt; return e; }
 function half(v, orient){ const h=el('div','half'); const set=(orient==='h'?PIPS_H:PIPS_V)[v]; for(let i=0;i<9;i++){ h.appendChild(el('span', set.includes(i)?'pip':'')); } return h; }
@@ -513,7 +551,9 @@ function renderOpps(){
 
 function boardInsets(){
   // espaço livre no feltro, descontando os adversários
-  return S.n===4 ? {t:92, r:64, b:6, l:64} : {t:92, r:8, b:(S.state==='playing' && S.mustBuy ? 82 : 6), l:8};
+  const low = window.innerHeight <= 520, big = window.innerWidth >= 900;
+  const t = low ? 44 : (big ? 118 : 92), side = big ? 90 : 64, bb = S.state==='playing' && S.mustBuy ? (big ? 96 : 82) : 6;
+  return S.n===4 ? {t, r:side, b:bb, l:side} : {t, r:8, b:bb, l:8};
 }
 function renderBoard(){
   const b = $('#board'), tbl = $('#table'); b.innerHTML='';
@@ -532,7 +572,8 @@ function renderBoard(){
   }
   const W = tbl.clientWidth - ins.l - ins.r, H = tbl.clientHeight - ins.t - ins.b, gap = 3;
   let rows, s;
-  for(s=30; s>=8; s--){
+  const maxS = Math.max(30, Math.min(48, Math.floor(Math.min(W/9, H/4))));
+  for(s=maxS; s>=8; s--){
     rows = pack(ch, s, W, gap);
     if(rows.length*2*s + (rows.length-1)*gap <= H) break;
   }
@@ -588,7 +629,8 @@ function renderMe(){
   const hand = $('#hand'); hand.innerHTML='';
   const h = S.hand||[]; const W = hand.clientWidth || window.innerWidth-12;
   const perRow = Math.min(h.length, 10) || 1;
-  const sz = Math.max(24, Math.min(44, Math.floor((W - 6*(perRow-1)) / perRow)));
+  const maxHand = Math.max(22, Math.min(window.innerWidth>=900 ? 58 : 46, Math.floor(window.innerHeight*0.075)));
+  const sz = Math.max(20, Math.min(maxHand, Math.floor((W - 6*(perRow-1)) / perRow)));
   hand.style.setProperty('--s', sz+'px');
   if(selected!=null && (!myTurn || !(S.playable||[]).includes(selected))) selected = null;
   h.forEach((t,i)=>{
@@ -624,7 +666,8 @@ function renderBuy(){
   if(!(S.state==='playing' && S.mustBuy)){ st.classList.remove('on'); return; }
   $('#buyTitle').textContent = `🛒 Sem pedra! Toque numa do monte (restam ${S.boneyard})`;
   const b = $('#bone'); b.innerHTML='';
-  for(let i=0;i<S.boneyard;i++){ const k = el('button','bk'); k.onclick=()=>{ if(k.disabled) return; b.querySelectorAll('.bk').forEach(x=>x.disabled=true); k.style.visibility='hidden'; socket.emit('buy',{idx:i}); SFX.buy(); vibrate(15); }; b.appendChild(k); }
+  for(let i=0;i<S.boneyard;i++){ const k = el('button','bk');
+    k.style.transform = `translateY(${(Math.random()*6-3).toFixed(1)}px) rotate(${(Math.random()*14-7).toFixed(1)}deg)`; k.onclick=()=>{ if(k.disabled) return; b.querySelectorAll('.bk').forEach(x=>x.disabled=true); k.style.visibility='hidden'; socket.emit('buy',{idx:i}); SFX.buy(); vibrate(15); }; b.appendChild(k); }
   st.classList.add('on');
 }
 
@@ -762,11 +805,54 @@ $('#soundBtn').onclick = ()=>toggleSheet('sndSheet');
 $('#homeSnd').onclick = ()=>toggleSheet('sndSheet');
 paintSound();
 
+// ===================== tela cheia =====================
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform==='MacIntel' && navigator.maxTouchPoints>1);
+const isStandalone = ()=> window.matchMedia('(display-mode: fullscreen)').matches || window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const isTouch = window.matchMedia('(pointer:coarse)').matches;
+const fsEl = ()=> document.fullscreenElement || document.webkitFullscreenElement;
+const fsSupported = ()=> !!(document.documentElement.requestFullscreen || document.documentElement.webkitRequestFullscreen);
+function enterFs(){
+  const d = document.documentElement;
+  try{ const r = (d.requestFullscreen ? d.requestFullscreen({navigationUI:'hide'}) : d.webkitRequestFullscreen()); if(r && r.catch) r.catch(()=>{}); }catch(e){}
+}
+function exitFs(){ try{ (document.exitFullscreen || document.webkitExitFullscreen).call(document); }catch(e){} }
+function iosHelp(){
+  const card = $('#mcard'); card.innerHTML='';
+  card.classList.add('ioshelp');
+  card.append(el('div','big','📱'), el('h2','','Tela cheia no iPhone'));
+  const ol = el('ol'); 
+  const li1 = el('li'); li1.append('Toque em '); li1.append(el('span','shr','⬆️ Compartilhar')); li1.append(' no Safari');
+  ol.append(li1, el('li','','Escolha "Adicionar à Tela de Início"'), el('li','','Abra o Dominó pelo ícone novo — ele abre em tela cheia, como app! 🎉'));
+  card.appendChild(ol);
+  const ok = el('button','btn','Entendi'); ok.onclick=()=>{ card.classList.remove('ioshelp'); closeModal(); if(S && S.state!=='lobby'){ shownResult=null; render(); } };
+  card.appendChild(ok);
+  $('#modal').classList.add('on');
+}
+function toggleFs(){
+  ac();
+  if(fsEl()) return exitFs();
+  if(fsSupported()) return enterFs();
+  if(isIOS && !isStandalone()) return iosHelp();
+  toast('Seu navegador não tem tela cheia 😕');
+}
+function paintFs(){
+  const hide = isStandalone();
+  document.querySelectorAll('.fsToggle').forEach(b=>{ b.textContent = fsEl() ? '🗗' : '⛶'; if(hide && !fsEl()) b.style.visibility='hidden'; });
+}
+document.querySelectorAll('.fsToggle').forEach(b=>b.onclick=toggleFs);
+document.addEventListener('fullscreenchange', ()=>{ paintFs(); setTimeout(()=>window.dispatchEvent(new Event('resize')),150); });
+document.addEventListener('webkitfullscreenchange', paintFs);
+paintFs();
+// no celular, entra em tela cheia sozinho ao criar/entrar numa sala
+['#c2','#c4','#joinBtn','#rooms'].forEach(sel=>$(sel).addEventListener('click', ()=>{ if(isTouch && !fsEl() && fsSupported() && !isStandalone()) enterFs(); }, true));
+if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
+
 // ===================== tela ligada & resize =====================
 async function requestWake(){ try{ if('wakeLock' in navigator && !wakeLock){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', ()=>wakeLock=null); } }catch(e){} }
 function releaseWake(){ try{ wakeLock && wakeLock.release(); }catch(e){} wakeLock=null; }
 document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && S && S.state!=='lobby') requestWake(); });
-let rz; window.addEventListener('resize', ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ if(S && S.state!=='lobby'){ renderBoard(); renderMe(); } }, 120); });
+let rz; const onRz = ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ if(S && S.state!=='lobby'){ renderBoard(); renderMe(); } }, 120); };
+window.addEventListener('resize', onRz); window.addEventListener('orientationchange', onRz);
 </script>
 </body>
 </html>

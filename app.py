@@ -25,6 +25,7 @@ TEMPO_ENTRE_MAOS = 9        # segundos mostrando o resultado antes da próxima m
 LOBBY_GRACE = 25           # segundos até liberar a cadeira de quem caiu no lobby
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+RNG = random.SystemRandom()  # embaralhamento forte, usa a aleatoriedade do sistema
 LOCK = threading.RLock()
 ROOMS = {}   # code -> room
 SIDS = {}    # sid -> (code, token)
@@ -99,7 +100,7 @@ def pts(hand):
 def deal(room):
     n = room["n"]
     tiles = all_tiles()
-    random.shuffle(tiles)
+    RNG.shuffle(tiles)
     room["hands"] = [sorted(tiles[i * PECAS_POR_JOGADOR:(i + 1) * PECAS_POR_JOGADOR]) for i in range(n)]
     room["boneyard"] = tiles[n * PECAS_POR_JOGADOR:]   # 1x1: sobram 14 · 2x2: sobra 0
     room["chain"] = []
@@ -205,8 +206,10 @@ def do_buy(room, seat, idx):
     bone = room["boneyard"]
     if not bone:
         return "O monte acabou"
+    # o monte é embaralhado de novo a cada compra: a posição tocada não diz nada sobre a pedra
+    RNG.shuffle(bone)
     if not isinstance(idx, int) or not 0 <= idx < len(bone):
-        idx = random.randrange(len(bone))
+        idx = RNG.randrange(len(bone))
     t = bone.pop(idx)
     room["hands"][seat].append(t)
     room["hands"][seat].sort()
@@ -591,6 +594,33 @@ def musicas():
     except FileNotFoundError:
         files = []
     return {"musicas": ["/static/musica/" + f for f in files]}
+
+
+@app.route("/manifest.webmanifest")
+def manifest():
+    data = {
+        "name": "Dominó Brasileiro", "short_name": "Dominó", "lang": "pt-BR",
+        "start_url": "/", "scope": "/", "display": "fullscreen",
+        "display_override": ["fullscreen", "standalone"], "orientation": "any",
+        "background_color": "#0a3320", "theme_color": "#0a3320",
+        "icons": [
+            {"src": "/static/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable"},
+            {"src": "/static/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable"},
+        ],
+    }
+    from flask import jsonify
+    resp = jsonify(data)
+    resp.headers["Content-Type"] = "application/manifest+json"
+    return resp
+
+
+@app.route("/sw.js")
+def service_worker():
+    # service worker mínimo (permite "instalar" o jogo); não guarda cache, sempre pega a versão nova
+    js = "self.addEventListener('install',e=>self.skipWaiting());" \
+         "self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));" \
+         "self.addEventListener('fetch',()=>{});"
+    return app.response_class(js, mimetype="application/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @app.route("/health")
