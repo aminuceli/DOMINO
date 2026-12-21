@@ -1,0 +1,568 @@
+"""
+Dominó Brasileiro Online — Flask + Socket.IO
+Salas 1x1 ou 2x2 · 7 peças por jogador · 4 mãos = 1 partida · melhor de 3 partidas = queda
+"""
+import os
+import random
+import secrets
+import threading
+import time
+
+from flask import Flask, render_template
+from flask_socketio import SocketIO, emit, join_room, leave_room
+from flask import request
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(16)
+socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*",
+                    ping_interval=15, ping_timeout=30)
+
+# ----------------------------- Configuração -----------------------------
+MAOS_PARA_PARTIDA = 4      # vitórias (mãos) para ganhar uma partida
+PARTIDAS_PARA_QUEDA = 2    # melhor de 3
+PECAS_POR_JOGADOR = 7
+TEMPO_ENTRE_MAOS = 9        # segundos mostrando o resultado antes da próxima mão
+LOBBY_GRACE = 25           # segundos até liberar a cadeira de quem caiu no lobby
+CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+LOCK = threading.RLock()
+ROOMS = {}   # code -> room
+SIDS = {}    # sid -> (code, token)
+
+
+# ----------------------------- Utilidades -----------------------------
+def all_tiles():
+    return [(a, b) for a in range(7) for b in range(a, 7)]
+
+
+def new_code():
+    while True:
+        c = "".join(random.choices(CODE_CHARS, k=4))
+        if c not in ROOMS:
+            return c
+
+
+def clean_name(name):
+    name = (name or "").strip()[:14]
+    return name or "Jogador"
+
+
+def make_room(code, n):
+    return {
+        "code": code, "n": n, "seats": [None] * n, "state": "lobby",
+        "maos": [0, 0], "partidas": [0, 0],
+        "hands": [[] for _ in range(n)], "boneyard": [], "chain": [],
+        "turn": 0, "required": None, "passes": 0,
+        "last_winner": None, "last_starter": 0, "new_partida": True,
+        "round_result": None, "champion": None, "round_id": 0,
+        "last_play": None, "last_bought": {}, "next_at": 0,
+        "events": [], "last_seen": time.time(), "chat_at": {},
+    }
+
+
+def seat_of(room, token):
+    for i, s in enumerate(room["seats"]):
+        if s and s["token"] == token:
+            return i
+    return None
+
+
+def team_of(seat):
+    return seat % 2  # 1x1: cadeira 0 x 1 · 2x2: (0,2) x (1,3)
+
+
+def ends(room):
+    ch = room["chain"]
+    if not ch:
+        return None
+    return ch[0][0], ch[-1][1]
+
+
+def fits(room, tile):
+    if room["required"] is not None:
+        return tuple(tile) == tuple(room["required"])
+    e = ends(room)
+    if e is None:
+        return True
+    return e[0] in tile or e[1] in tile
+
+
+def playable_idx(room, seat):
+    return [i for i, t in enumerate(room["hands"][seat]) if fits(room, t)]
+
+
+def pts(hand):
+    return sum(a + b for a, b in hand)
+
+
+# ----------------------------- Regras -----------------------------
+def deal(room):
+    n = room["n"]
+    tiles = all_tiles()
+    random.shuffle(tiles)
+    room["hands"] = [sorted(tiles[i * PECAS_POR_JOGADOR:(i + 1) * PECAS_POR_JOGADOR]) for i in range(n)]
+    room["boneyard"] = tiles[n * PECAS_POR_JOGADOR:]   # 1x1: sobram 14 · 2x2: sobra 0
+    room["chain"] = []
+    room["passes"] = 0
+    room["round_result"] = None
+    room["last_play"] = None
+    room["last_bought"] = {}
+    room["round_id"] += 1
+
+    if room["new_partida"]:
+        # 1ª mão da partida: começa quem tem a maior carroça (normalmente a de sena 6|6)
+        starter, req = None, None
+        for d in range(6, -1, -1):
+            for s in range(n):
+                if (d, d) in room["hands"][s]:
+                    starter, req = s, (d, d)
+                    break
+            if starter is not None:
+                break
+        if starter is None:  # raríssimo no 1x1: ninguém tem carroça
+            _, req, starter = max((a + b, (a, b), s) for s in range(n) for (a, b) in room["hands"][s])
+        room["new_partida"] = False
+    else:
+        # quem bateu (ou venceu o trancado) começa com a peça que quiser
+        starter = room["last_winner"] if room["last_winner"] is not None else (room["last_starter"] + 1) % n
+        req = None
+
+    room["turn"] = starter
+    room["last_starter"] = starter
+    room["required"] = req
+    room["state"] = "playing"
+    room["events"].append({"type": "deal", "starter": starter, "required": req})
+
+
+def resolve_turn(room):
+    """Passa automaticamente quem não tem jogada e não pode comprar."""
+    n = room["n"]
+    guard = 0
+    while room["state"] == "playing" and guard <= n:
+        guard += 1
+        s = room["turn"]
+        if playable_idx(room, s):
+            return
+        if room["boneyard"]:
+            return  # 1x1: tem que comprar no monte (escolha livre)
+        room["passes"] += 1
+        room["events"].append({"type": "pass", "seat": s})
+        if room["passes"] >= n:
+            finish_trancado(room)
+            return
+        room["turn"] = (s + 1) % n
+
+
+def do_play(room, seat, idx, side):
+    if room["state"] != "playing" or room["turn"] != seat:
+        return "Não é a sua vez"
+    hand = room["hands"][seat]
+    if not isinstance(idx, int) or not 0 <= idx < len(hand):
+        return "Peça inválida"
+    t = hand[idx]
+    if room["required"] is not None and tuple(t) != tuple(room["required"]):
+        r = room["required"]
+        return f"A primeira peça tem que ser a {r[0]}|{r[1]}"
+    ch = room["chain"]
+    a, b = t
+    if not ch:
+        ch.append((a, b))
+        side = "C"
+    else:
+        L, R = ch[0][0], ch[-1][1]
+        can_l, can_r = L in t, R in t
+        if side == "L" and not can_l:
+            side = None
+        elif side == "R" and not can_r:
+            side = None
+        elif side not in ("L", "R"):
+            side = "R" if can_r else ("L" if can_l else None)
+        if side is None:
+            return "Essa peça não encaixa aí"
+        if side == "L":
+            ch.insert(0, (a, b) if b == L else (b, a))
+        else:
+            ch.append((a, b) if a == R else (b, a))
+    hand.pop(idx)
+    room["required"] = None
+    room["passes"] = 0
+    room["last_bought"].pop(seat, None)
+    room["last_play"] = {"seat": seat, "tile": t, "side": side}
+    room["events"].append({"type": "play", "seat": seat, "tile": t})
+    if not hand:
+        finish_round(room, seat, "batida", tile=t)
+        return None
+    room["turn"] = (seat + 1) % room["n"]
+    resolve_turn(room)
+    return None
+
+
+def do_buy(room, seat, idx):
+    if room["state"] != "playing" or room["turn"] != seat:
+        return "Não é a sua vez"
+    if playable_idx(room, seat):
+        return "Você tem peça pra jogar!"
+    bone = room["boneyard"]
+    if not bone:
+        return "O monte acabou"
+    if not isinstance(idx, int) or not 0 <= idx < len(bone):
+        idx = random.randrange(len(bone))
+    t = bone.pop(idx)
+    room["hands"][seat].append(t)
+    room["hands"][seat].sort()
+    room["last_bought"][seat] = t
+    room["events"].append({"type": "buy", "seat": seat, "left": len(bone)})
+    if not playable_idx(room, seat) and not bone:
+        resolve_turn(room)  # comprou tudo e ainda não encaixa: passa
+    return None
+
+
+def finish_trancado(room):
+    p = [pts(h) for h in room["hands"]]
+    team_pts = [0, 0]
+    for s, v in enumerate(p):
+        team_pts[team_of(s)] += v
+    if team_pts[0] == team_pts[1]:
+        finish_round(room, None, "trancado", seat_pts=p, team_pts=team_pts)
+    else:
+        team = 0 if team_pts[0] < team_pts[1] else 1
+        winner = min((s for s in range(room["n"]) if team_of(s) == team), key=lambda s: p[s])
+        finish_round(room, winner, "trancado", seat_pts=p, team_pts=team_pts)
+
+
+def finish_round(room, winner, kind, tile=None, seat_pts=None, team_pts=None):
+    if seat_pts is None:
+        seat_pts = [pts(h) for h in room["hands"]]
+        team_pts = [0, 0]
+        for s, v in enumerate(seat_pts):
+            team_pts[team_of(s)] += v
+    team = team_of(winner) if winner is not None else None
+    res = {
+        "kind": kind, "seat": winner, "team": team,
+        "carroca": bool(tile and tile[0] == tile[1]), "tile": tile,
+        "pts": seat_pts, "teamPts": team_pts,
+        "hands": [list(h) for h in room["hands"]],
+        "partidaWon": False, "champion": None,
+    }
+    room["last_winner"] = winner
+    if team is not None:
+        room["maos"][team] += 1
+        res["maosFinal"] = room["maos"][:]
+        if room["maos"][team] >= MAOS_PARA_PARTIDA:
+            room["partidas"][team] += 1
+            res["partidaWon"] = True
+            room["maos"] = [0, 0]
+            room["new_partida"] = True
+            if room["partidas"][team] >= PARTIDAS_PARA_QUEDA:
+                res["champion"] = team
+                room["champion"] = team
+    else:
+        res["maosFinal"] = room["maos"][:]
+    room["round_result"] = res
+    room["events"].append({"type": "round", "kind": kind, "seat": winner})
+    if res["champion"] is not None:
+        room["state"] = "match_over"
+    else:
+        room["state"] = "round_over"
+        room["next_at"] = time.time() + TEMPO_ENTRE_MAOS
+        socketio.start_background_task(next_round_later, room["code"], room["round_id"])
+
+
+def next_round_later(code, round_id):
+    socketio.sleep(TEMPO_ENTRE_MAOS)
+    with LOCK:
+        room = ROOMS.get(code)
+        if not room or room["state"] != "round_over" or room["round_id"] != round_id:
+            return
+        deal(room)
+        resolve_turn(room)
+        broadcast(room)
+
+
+def reset_match(room):
+    room["maos"] = [0, 0]
+    room["partidas"] = [0, 0]
+    room["champion"] = None
+    room["new_partida"] = True
+    room["last_winner"] = None
+    deal(room)
+    resolve_turn(room)
+
+
+# ----------------------------- Estado p/ clientes -----------------------------
+def public_seat(room, i):
+    s = room["seats"][i]
+    if not s:
+        return None
+    d = {"name": s["name"], "online": s["connected"], "team": team_of(i)}
+    if room["state"] != "lobby":
+        d["count"] = len(room["hands"][i])
+    return d
+
+
+def state_for(room, token):
+    me = seat_of(room, token)
+    st = room["state"]
+    d = {
+        "code": room["code"], "n": room["n"], "state": st, "me": me,
+        "seats": [public_seat(room, i) for i in range(room["n"])],
+        "maos": room["maos"], "partidas": room["partidas"],
+        "metaMaos": MAOS_PARA_PARTIDA, "metaPartidas": PARTIDAS_PARA_QUEDA,
+    }
+    if st != "lobby":
+        d.update(
+            chain=room["chain"], turn=room["turn"], boneyard=len(room["boneyard"]),
+            required=room["required"], lastPlay=room["last_play"], roundId=room["round_id"],
+            result=room["round_result"], champion=room["champion"],
+            nextIn=max(0, round(room["next_at"] - time.time())) if st == "round_over" else 0,
+        )
+        if me is not None:
+            my_turn = st == "playing" and room["turn"] == me
+            pl = playable_idx(room, me) if my_turn else []
+            d["hand"] = room["hands"][me]
+            d["playable"] = pl
+            d["mustBuy"] = my_turn and not pl and len(room["boneyard"]) > 0
+            d["newTile"] = room["last_bought"].get(me)
+    return d
+
+
+def broadcast(room):
+    room["last_seen"] = time.time()
+    events, room["events"] = room["events"], []
+    for s in room["seats"]:
+        if s and s["connected"] and s["sid"]:
+            socketio.emit("state", state_for(room, s["token"]), to=s["sid"])
+    for ev in events:
+        socketio.emit("evt", ev, to=room["code"])
+
+
+def current(sid):
+    info = SIDS.get(sid)
+    if not info:
+        return None, None, None
+    code, token = info
+    room = ROOMS.get(code)
+    if not room:
+        return None, None, None
+    return room, token, seat_of(room, token)
+
+
+# ----------------------------- Socket handlers -----------------------------
+def seat_player(room, token, name, sid):
+    seat = seat_of(room, token)
+    if seat is None:
+        free = [i for i, s in enumerate(room["seats"]) if s is None]
+        if free:
+            seat = free[0]
+        elif room["state"] != "lobby":
+            # jogo rolando: pode assumir a cadeira de quem caiu
+            off = [i for i, s in enumerate(room["seats"]) if s and not s["connected"]]
+            if not off:
+                return None
+            seat = off[0]
+        else:
+            return None
+        room["seats"][seat] = {"token": token, "name": name, "sid": sid, "connected": True}
+        room["events"].append({"type": "join", "name": name})
+    else:
+        s = room["seats"][seat]
+        s.update(sid=sid, connected=True, name=name)
+    return seat
+
+
+@socketio.on("create")
+def on_create(data):
+    data = data or {}
+    n = 4 if data.get("mode") == 4 else 2
+    token = str(data.get("token") or "")[:64]
+    if not token:
+        return emit("err", {"msg": "Recarregue a página"})
+    with LOCK:
+        code = new_code()
+        room = make_room(code, n)
+        ROOMS[code] = room
+        _join(room, token, clean_name(data.get("name")))
+
+
+@socketio.on("join")
+def on_join(data):
+    data = data or {}
+    code = str(data.get("code") or "").strip().upper()
+    token = str(data.get("token") or "")[:64]
+    with LOCK:
+        room = ROOMS.get(code)
+        if not room:
+            return emit("err", {"msg": "Sala não encontrada 🤔", "noRoom": True})
+        _join(room, token, clean_name(data.get("name")))
+
+
+def _join(room, token, name):
+    sid = request.sid
+    old = SIDS.get(sid)
+    if old and old[0] != room["code"]:
+        leave_room(old[0])
+    seat = seat_player(room, token, name, sid)
+    if seat is None:
+        return emit("err", {"msg": "Sala cheia 😬", "noRoom": True})
+    SIDS[sid] = (room["code"], token)
+    join_room(room["code"])
+    emit("joined", {"code": room["code"]})
+    broadcast(room)
+
+
+@socketio.on("sit")
+def on_sit(data):
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None or room["state"] != "lobby":
+            return
+        to = (data or {}).get("seat")
+        if not isinstance(to, int) or not 0 <= to < room["n"] or room["seats"][to] is not None:
+            return
+        room["seats"][to], room["seats"][seat] = room["seats"][seat], None
+        broadcast(room)
+
+
+@socketio.on("start")
+def on_start():
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None or room["state"] != "lobby":
+            return
+        if any(s is None or not s["connected"] for s in room["seats"]):
+            return emit("err", {"msg": "Esperando todo mundo sentar 🪑"})
+        reset_match(room)
+        broadcast(room)
+
+
+@socketio.on("play")
+def on_play(data):
+    data = data or {}
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None:
+            return
+        err = do_play(room, seat, data.get("idx"), data.get("side"))
+        if err:
+            emit("err", {"msg": err})
+        broadcast(room)
+
+
+@socketio.on("buy")
+def on_buy(data):
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None:
+            return
+        err = do_buy(room, seat, (data or {}).get("idx"))
+        if err:
+            emit("err", {"msg": err})
+        broadcast(room)
+
+
+@socketio.on("newmatch")
+def on_newmatch():
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None or room["state"] != "match_over":
+            return
+        reset_match(room)
+        broadcast(room)
+
+
+@socketio.on("chat")
+def on_chat(data):
+    data = data or {}
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None:
+            return
+        now = time.time()
+        if now - room["chat_at"].get(token, 0) < 0.8:
+            return
+        room["chat_at"][token] = now
+        kind = "emoji" if data.get("kind") == "emoji" else "msg"
+        text = str(data.get("text") or "").strip()[:8 if kind == "emoji" else 70]
+        if not text:
+            return
+        socketio.emit("evt", {"type": "chat", "seat": seat, "kind": kind, "text": text}, to=room["code"])
+
+
+@socketio.on("leave")
+def on_leave():
+    with LOCK:
+        room, token, seat = current(request.sid)
+        SIDS.pop(request.sid, None)
+        if not room:
+            return
+        leave_room(room["code"])
+        if seat is not None:
+            name = room["seats"][seat]["name"]
+            if room["state"] == "lobby":
+                room["seats"][seat] = None
+            else:
+                room["seats"][seat]["connected"] = False
+                room["seats"][seat]["sid"] = None
+            room["events"].append({"type": "left", "name": name})
+        broadcast(room)
+
+
+@socketio.on("disconnect")
+def on_disconnect(*args):
+    with LOCK:
+        info = SIDS.pop(request.sid, None)
+        if not info:
+            return
+        room = ROOMS.get(info[0])
+        if not room:
+            return
+        seat = seat_of(room, info[1])
+        if seat is None or room["seats"][seat]["sid"] != request.sid:
+            return
+        room["seats"][seat]["connected"] = False
+        room["seats"][seat]["sid"] = None
+        if room["state"] == "lobby":
+            socketio.start_background_task(free_lobby_seat, room["code"], info[1])
+        broadcast(room)
+
+
+def free_lobby_seat(code, token):
+    socketio.sleep(LOBBY_GRACE)
+    with LOCK:
+        room = ROOMS.get(code)
+        if not room or room["state"] != "lobby":
+            return
+        seat = seat_of(room, token)
+        if seat is not None and not room["seats"][seat]["connected"]:
+            room["seats"][seat] = None
+            broadcast(room)
+
+
+def sweeper():
+    while True:
+        socketio.sleep(120)
+        with LOCK:
+            now = time.time()
+            for code in list(ROOMS):
+                r = ROOMS[code]
+                if not any(s and s["connected"] for s in r["seats"]) and now - r["last_seen"] > 1800:
+                    del ROOMS[code]
+
+
+socketio.start_background_task(sweeper)
+
+
+# ----------------------------- Rotas -----------------------------
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/health")
+def health():
+    return {"ok": True, "salas": len(ROOMS)}
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    socketio.run(app, host="0.0.0.0", port=port, debug=False, allow_unsafe_werkzeug=True)
