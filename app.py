@@ -47,9 +47,9 @@ def clean_name(name):
     return name or "Jogador"
 
 
-def make_room(code, n):
+def make_room(code, n, password="", owner=""):
     return {
-        "code": code, "n": n, "seats": [None] * n, "state": "lobby",
+        "code": code, "n": n, "password": password, "owner": owner, "seats": [None] * n, "state": "lobby",
         "maos": [0, 0], "partidas": [0, 0],
         "hands": [[] for _ in range(n)], "boneyard": [], "chain": [],
         "turn": 0, "required": None, "passes": 0,
@@ -304,7 +304,7 @@ def state_for(room, token):
     me = seat_of(room, token)
     st = room["state"]
     d = {
-        "code": room["code"], "n": room["n"], "state": st, "me": me,
+        "code": room["code"], "n": room["n"], "state": st, "me": me, "locked": bool(room["password"]),
         "seats": [public_seat(room, i) for i in range(room["n"])],
         "maos": room["maos"], "partidas": room["partidas"],
         "metaMaos": MAOS_PARA_PARTIDA, "metaPartidas": PARTIDAS_PARA_QUEDA,
@@ -379,9 +379,11 @@ def on_create(data):
         return emit("err", {"msg": "Recarregue a página"})
     with LOCK:
         code = new_code()
-        room = make_room(code, n)
+        name = clean_name(data.get("name"))
+        password = str(data.get("password") or "").strip()[:20]
+        room = make_room(code, n, password, name)
         ROOMS[code] = room
-        _join(room, token, clean_name(data.get("name")))
+        _join(room, token, name, password)
 
 
 @socketio.on("join")
@@ -393,11 +395,31 @@ def on_join(data):
         room = ROOMS.get(code)
         if not room:
             return emit("err", {"msg": "Sala não encontrada 🤔", "noRoom": True})
-        _join(room, token, clean_name(data.get("name")))
+        _join(room, token, clean_name(data.get("name")), str(data.get("password") or "").strip())
 
 
-def _join(room, token, name):
+@socketio.on("list")
+def on_list():
+    """Salas abertas no lobby, com cadeira livre."""
+    with LOCK:
+        out = []
+        for r in ROOMS.values():
+            if r["state"] != "lobby":
+                continue
+            players = sum(1 for s in r["seats"] if s)
+            if players == 0 or players >= r["n"]:
+                continue
+            out.append({"code": r["code"], "owner": r["owner"], "n": r["n"],
+                        "players": players, "locked": bool(r["password"])})
+        out.sort(key=lambda x: x["code"])
+    emit("rooms", out[:30])
+
+
+def _join(room, token, name, password=""):
     sid = request.sid
+    if seat_of(room, token) is None and room["password"] and password != room["password"]:
+        return emit("err", {"msg": "Senha incorreta 🔒" if password else "Essa sala tem senha 🔒",
+                            "needPass": True, "code": room["code"]})
     old = SIDS.get(sid)
     if old and old[0] != room["code"]:
         leave_room(old[0])

@@ -177,9 +177,20 @@ details.rules li{margin:5px 0}
  border-radius:24px 24px 0 0;padding:14px 12px calc(14px + env(safe-area-inset-bottom));transform:translateY(105%);transition:transform .25s;
  box-shadow:0 -10px 30px rgba(0,0,0,.5);max-height:62dvh;overflow:auto}
 .sheet.on{transform:none}
-#buySheet{border-radius:20px;margin:0 6px;padding:10px;max-height:38dvh;border:3px solid var(--gold)}
-#buySheet h3{font-size:17px;margin-bottom:6px}
-#buySheet .bone{gap:6px}
+.bonestrip{position:absolute;left:6px;right:6px;bottom:4px;z-index:6;display:none;background:rgba(0,0,0,.5);
+ border:2px solid var(--gold);border-radius:14px;padding:5px 6px 7px}
+.bonestrip.on{display:block;animation:pop2 .25s}
+.bonestrip .bs-title{font-weight:900;font-size:12px;color:var(--gold);text-align:center;margin-bottom:4px}
+.bonestrip .bone{flex-wrap:nowrap;overflow-x:auto;justify-content:safe center;gap:4px;padding:0 0 2px}
+.rooms{display:flex;flex-direction:column;gap:8px;max-height:30dvh;overflow:auto}
+.room{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.1);border:2px solid rgba(255,255,255,.15);border-radius:14px;
+ padding:10px 12px;color:#fff;text-align:left;font-weight:800;font-size:15px}
+.room:active{transform:scale(.98)}
+.room .md{font-size:12px;font-weight:900;padding:3px 8px;border-radius:8px;background:var(--A)}
+.room .md.m4{background:var(--B)}
+.room .who{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.room .pl{font-size:13px;opacity:.85;white-space:nowrap}
+.norooms{text-align:center;opacity:.6;font-weight:800;font-size:13px;padding:6px}
 .sheet h3{margin:0 0 10px;font-family:'Lilita One';font-weight:400;font-size:20px;display:flex;align-items:center;justify-content:space-between}
 .sheet h3 button{background:none;color:#fff;font-size:22px}
 .emojis{display:grid;grid-template-columns:repeat(6,1fr);gap:8px}
@@ -194,9 +205,9 @@ details.rules li{margin:5px 0}
 .free{display:flex;gap:8px;margin-top:12px}
 .free input{flex:1;padding:10px 12px;border-radius:12px;border:0;font-size:16px;font-weight:700}
 .bone{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;padding:6px 0}
-.bone .bk{width:30px;height:54px;border-radius:7px;background:linear-gradient(135deg,#b72f38,#5e0d12);border:2px solid rgba(255,255,255,.45);
+.bone .bk{flex:none;width:22px;height:40px;border-radius:5px;background:linear-gradient(135deg,#b72f38,#5e0d12);border:2px solid rgba(255,255,255,.45);
  box-shadow:0 4px 0 #3a0508,0 6px 10px rgba(0,0,0,.4);position:relative}
-.bone .bk::after{content:"";position:absolute;left:50%;top:50%;width:8px;height:8px;transform:translate(-50%,-50%);border-radius:50%;background:#ffcc4d;opacity:.7}
+.bone .bk::after{content:"";position:absolute;left:50%;top:50%;width:6px;height:6px;transform:translate(-50%,-50%);border-radius:50%;background:#ffcc4d;opacity:.7}
 .bone .bk:active{transform:translateY(3px) scale(.95)}
 
 /* modal resultado */
@@ -239,11 +250,14 @@ details.rules li{margin:5px 0}
   <div class="sub">🇧🇷 Regras brasileiras · 1x1 ou 2x2</div>
   <div class="card">
     <input class="field" id="name" maxlength="14" placeholder="Seu nome ou apelido" autocomplete="nickname">
+    <input class="field" id="pass" maxlength="20" placeholder="🔒 Senha da sala (opcional)" autocomplete="off" style="font-size:15px">
     <div class="row">
       <button class="btn blue" id="c2">⚔️ Criar 1x1</button>
       <button class="btn red" id="c4">👥 Criar 2x2</button>
     </div>
-    <div class="or">— ou entre numa sala —</div>
+    <div class="or">— salas abertas —</div>
+    <div class="rooms" id="rooms"><div class="norooms">Procurando salas…</div></div>
+    <div class="or">— ou entre pelo código —</div>
     <div class="row">
       <input class="field" id="code" maxlength="4" placeholder="CÓDIGO" style="text-transform:uppercase;text-align:center;letter-spacing:4px">
       <button class="btn" id="joinBtn" style="flex:.7">Entrar</button>
@@ -274,6 +288,7 @@ details.rules li{margin:5px 0}
     <button class="btn ghost" id="copyBtn">🔗 Copiar link</button>
   </div>
   <div class="seats" id="seats"><div class="mesa" id="mesaLbl">1 x 1</div></div>
+  <div style="font-weight:900;font-size:13px;opacity:.85" id="lockInfo"></div>
   <div style="font-weight:800;opacity:.8;text-align:center;font-size:14px" id="lobbyHint">Toque numa cadeira vazia para trocar de lugar</div>
   <div class="row" style="width:100%;max-width:340px">
     <button class="btn ghost" id="leaveBtn" style="flex:.5">Sair</button>
@@ -287,6 +302,7 @@ details.rules li{margin:5px 0}
   <div class="table" id="table">
     <div class="board" id="board"></div>
     <div id="opps"></div>
+    <div class="bonestrip" id="boneStrip"><div class="bs-title" id="buyTitle"></div><div class="bone" id="bone"></div></div>
   </div>
   <div class="me" id="meArea">
     <div class="sidepick" id="sidepick"></div>
@@ -309,7 +325,6 @@ details.rules li{margin:5px 0}
 <div class="sheet" id="emoSheet"><h3>Reações <button data-close>✕</button></h3><div class="emojis" id="emojis"></div></div>
 <div class="sheet" id="msgSheet"><h3>Mensagens <button data-close>✕</button></h3><div class="msgs" id="msgs"></div>
   <div class="free"><input id="freeTxt" maxlength="70" placeholder="Escreva algo…"><button class="btn" id="freeSend" style="padding:10px 14px">Enviar</button></div></div>
-<div class="sheet" id="buySheet"><h3 id="buyTitle">Compre no monte</h3><div class="bone" id="bone"></div></div>
 
 <div class="modal" id="modal"><div class="mcard" id="mcard"></div></div>
 <div class="toast" id="toast"></div>
@@ -375,19 +390,34 @@ $('#name').value = localStorage.getItem('dom_name') || '';
 const urlSala = new URLSearchParams(location.search).get('sala');
 if(urlSala) $('#code').value = urlSala.toUpperCase();
 function getName(){ const n=$('#name').value.trim(); if(!n){ toast('Coloca seu nome aí 😉'); $('#name').focus(); return null; } localStorage.setItem('dom_name', n); return n; }
-$('#c2').onclick = ()=>{ ac(); const n=getName(); if(n) socket.emit('create',{name:n,mode:2,token}); };
-$('#c4').onclick = ()=>{ ac(); const n=getName(); if(n) socket.emit('create',{name:n,mode:4,token}); };
-$('#joinBtn').onclick = ()=>{ ac(); const n=getName(); const c=$('#code').value.trim().toUpperCase(); if(!n) return; if(c.length<4) return toast('Digite o código de 4 letras'); socket.emit('join',{name:n,code:c,token}); };
+const createRoom = mode=>{ ac(); const n=getName(); if(n) socket.emit('create',{name:n,mode,token,password:$('#pass').value.trim()}); };
+$('#c2').onclick = ()=>createRoom(2);
+$('#c4').onclick = ()=>createRoom(4);
+function joinRoom(c, password){ ac(); const n=getName(); if(!n) return; if(!c || c.length<4) return toast('Digite o código de 4 letras'); socket.emit('join',{name:n,code:c,token,password:password||''}); }
+$('#joinBtn').onclick = ()=>joinRoom($('#code').value.trim().toUpperCase());
+function askPass(code){ const p = prompt('🔒 Sala com senha. Digite a senha:'); if(p!==null && p.trim()) joinRoom(code, p.trim()); }
+function renderRooms(list){
+  const box=$('#rooms'); box.innerHTML='';
+  if(!list.length){ box.appendChild(el('div','norooms','Nenhuma sala aberta agora. Crie uma! 🁫')); return; }
+  list.forEach(r=>{
+    const b=el('button','room');
+    b.append(el('span','md'+(r.n===4?' m4':''), r.n===4?'2x2':'1x1'), el('span','who',(r.locked?'🔒 ':'')+'Sala de '+r.owner), el('span','pl',`👤 ${r.players}/${r.n}`));
+    b.onclick=()=> r.locked ? askPass(r.code) : joinRoom(r.code);
+    box.appendChild(b);
+  });
+}
+socket.on('rooms', renderRooms);
+setInterval(()=>{ if($('#home').classList.contains('on') && socket.connected) socket.emit('list'); }, 3000);
 
 // ===================== socket =====================
 socket.on('connect', ()=>{
-  $('#offline').classList.remove('on');
+  $('#offline').classList.remove('on'); socket.emit('list');
   const r = localStorage.getItem('dom_room'), n = localStorage.getItem('dom_name');
   if(r && n) socket.emit('join',{code:r,name:n,token});
 });
 socket.on('disconnect', ()=> $('#offline').classList.add('on'));
 socket.on('joined', d=>{ localStorage.setItem('dom_room', d.code); history.replaceState(null,'','/?sala='+d.code); });
-socket.on('err', d=>{ toast(d.msg); if(d.noRoom){ localStorage.removeItem('dom_room'); if(!S) show('home'); } });
+socket.on('err', d=>{ toast(d.msg); if(d.needPass){ localStorage.removeItem('dom_room'); if(!S) show('home'); setTimeout(()=>askPass(d.code), 300); return; } if(d.noRoom){ localStorage.removeItem('dom_room'); if(!S) show('home'); } });
 socket.on('state', d=>{ prev = S; S = d; render(); });
 socket.on('evt', onEvent);
 
@@ -395,6 +425,7 @@ socket.on('evt', onEvent);
 function renderLobby(){
   show('lobby');
   $('#lobbyCode').textContent = S.code;
+  $('#lockInfo').textContent = S.locked ? '🔒 Sala com senha — só entra quem souber' : '🌐 Sala aberta — aparece na lista para todos';
   const box = $('#seats'); box.className = 'seats n'+S.n;
   box.querySelectorAll('.seat').forEach(e=>e.remove());
   $('#mesaLbl').textContent = S.n===4 ? '2 x 2' : '1 x 1';
@@ -467,7 +498,7 @@ function renderOpps(){
 
 function boardInsets(){
   // espaço livre no feltro, descontando os adversários
-  return S.n===4 ? {t:92, r:64, b:6, l:64} : {t:92, r:8, b:6, l:8};
+  return S.n===4 ? {t:92, r:64, b:6, l:64} : {t:92, r:8, b:(S.state==='playing' && S.mustBuy ? 82 : 6), l:8};
 }
 function renderBoard(){
   const b = $('#board'), tbl = $('#table'); b.innerHTML='';
@@ -574,13 +605,12 @@ function renderSidePick(){
 }
 
 function renderBuy(){
-  const sh = $('#buySheet');
-  if(!(S.state==='playing' && S.mustBuy)){ sh.classList.remove('on'); return; }
-  $('#buyTitle').textContent = `🛒 Sem pedra! Escolha uma (restam ${S.boneyard})`;
+  const st = $('#boneStrip');
+  if(!(S.state==='playing' && S.mustBuy)){ st.classList.remove('on'); return; }
+  $('#buyTitle').textContent = `🛒 Sem pedra! Toque numa do monte (restam ${S.boneyard})`;
   const b = $('#bone'); b.innerHTML='';
-  for(let i=0;i<S.boneyard;i++){ const k = el('button','bk'); k.onclick=()=>{ socket.emit('buy',{idx:i}); SFX.buy(); vibrate(15); }; b.appendChild(k); }
-  sh.style.bottom = ($('#meArea').offsetHeight - 52) + 'px';
-  closeSheets('buySheet'); sh.classList.add('on');
+  for(let i=0;i<S.boneyard;i++){ const k = el('button','bk'); k.onclick=()=>{ if(k.disabled) return; b.querySelectorAll('.bk').forEach(x=>x.disabled=true); k.style.visibility='hidden'; socket.emit('buy',{idx:i}); SFX.buy(); vibrate(15); }; b.appendChild(k); }
+  st.classList.add('on');
 }
 
 // ===================== resultado =====================
@@ -671,8 +701,8 @@ const msgBox = $('#msgs');
 });
 $('#freeSend').onclick = ()=>{ const t=$('#freeTxt').value.trim(); if(t){ socket.emit('chat',{kind:'msg',text:t}); $('#freeTxt').value=''; closeSheets(); } };
 $('#freeTxt').addEventListener('keydown', e=>{ if(e.key==='Enter') $('#freeSend').click(); });
-function closeSheets(except){ document.querySelectorAll('.sheet').forEach(s=>{ if(s.id!==except && s.id!=='buySheet') s.classList.remove('on'); }); if(except===undefined && !(S&&S.mustBuy)) $('#buySheet').classList.remove('on'); }
-function toggleSheet(id){ const s=$('#'+id); const on=!s.classList.contains('on'); document.querySelectorAll('.sheet').forEach(x=>{ if(x.id!=='buySheet') x.classList.remove('on'); }); if(on) s.classList.add('on'); }
+function closeSheets(){ document.querySelectorAll('.sheet').forEach(s=>s.classList.remove('on')); }
+function toggleSheet(id){ const s=$('#'+id); const on=!s.classList.contains('on'); closeSheets(); if(on) s.classList.add('on'); }
 $('#emoBtn').onclick = ()=>toggleSheet('emoSheet');
 $('#msgBtn').onclick = ()=>toggleSheet('msgSheet');
 document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>b.closest('.sheet').classList.remove('on'));
