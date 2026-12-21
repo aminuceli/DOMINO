@@ -580,6 +580,19 @@ def index():
     return render_template("index.html")
 
 
+MUSIC_DIR = os.path.join(app.static_folder, "musica")
+
+
+@app.route("/musicas")
+def musicas():
+    """Lista as músicas colocadas em static/musica (mp3, ogg, m4a)."""
+    try:
+        files = sorted(f for f in os.listdir(MUSIC_DIR) if f.lower().endswith((".mp3", ".ogg", ".m4a")))
+    except FileNotFoundError:
+        files = []
+    return {"musicas": ["/static/musica/" + f for f in files]}
+
+
 @app.route("/health")
 def health():
     return {"ok": True, "salas": len(ROOMS)}
