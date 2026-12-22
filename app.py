@@ -23,6 +23,18 @@ PARTIDAS_PARA_QUEDA = 2    # melhor de 3
 PECAS_POR_JOGADOR = 7
 TEMPO_ENTRE_MAOS = 9        # segundos mostrando o resultado antes da próxima mão
 LOBBY_GRACE = 25           # segundos até liberar a cadeira de quem caiu no lobby
+TEMPO_JOGADA = 30          # segundos para cada jogada
+TEMPO_OFFLINE = 8          # se o jogador caiu da internet, a robô joga por ele depois disso
+QUICAR_APOS = 2            # estouros de tempo seguidos até ser quicado (a robô assume a vaga)
+NOMES_ROBO = ["Robô Zuleica", "Robô Tonhão", "Robô Cida", "Robô Juvenal", "Robô Neusa"]
+FALAS_ROBO = {
+    "bateu": ["Bateu! Vai pra casa! 🏠", "Senta e chora! 😂", "Aprende com a máquina 😎", "Bip bop, ganhei! 🤖",
+              "Pode chamar o VAR 📺"],
+    "carroca": ["Toma essa carroça! 🐴", "Olha a carroça! 🔥", "Bip! Carroça na mesa 😏"],
+    "passou": ["Me trancaram 😤", "Pedra boa não vem nunca! 😩", "Erro 404: pedra não encontrada 🤖",
+               "Embaralhou direito isso? 🤨"],
+    "perdeu": ["Que sorte, hein?! 🍀", "Roubado isso aí! 😠", "Vou reiniciar e voltar mais forte 🔌"],
+}
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 RNG = random.SystemRandom()  # embaralhamento forte, usa a aleatoriedade do sistema
@@ -58,6 +70,7 @@ def make_room(code, n, password="", owner=""):
         "round_result": None, "champion": None, "round_id": 0,
         "last_play": None, "last_bought": {}, "next_at": 0,
         "events": [], "last_seen": time.time(), "chat_at": {},
+        "deadline": 0, "turn_total": 0, "turn_key": None, "strikes": {}, "private": False,
     }
 
 
@@ -292,12 +305,162 @@ def reset_match(room):
     resolve_turn(room)
 
 
+# ----------------------------- Robô -----------------------------
+def is_bot(room, i):
+    s = room["seats"][i]
+    return bool(s and s.get("bot"))
+
+
+def humans_online(room):
+    return any(s and not s.get("bot") and s["connected"] for s in room["seats"])
+
+
+def bot_name(room):
+    used = {s["name"] for s in room["seats"] if s}
+    livres = [n for n in NOMES_ROBO if n not in used]
+    return livres[0] if livres else "Robô " + str(RNG.randint(10, 99))
+
+
+def make_bot(room, prev_token=None):
+    return {"token": "bot-" + secrets.token_hex(4), "name": bot_name(room), "sid": None,
+            "connected": True, "bot": True, "prev_token": prev_token}
+
+
+def bot_say(room, seat, kind, chance):
+    if is_bot(room, seat) and RNG.random() < chance:
+        room["events"].append({"type": "chat", "seat": seat, "kind": "msg", "text": RNG.choice(FALAS_ROBO[kind])})
+
+
+def choose_move(room, s):
+    """Estratégia: livra pedras pesadas e carroças, e tenta deixar pontas que ela ainda consegue jogar."""
+    hand = room["hands"][s]
+    e = ends(room)
+    best = None
+    for i in playable_idx(room, s):
+        t = hand[i]
+        rest = [x for j, x in enumerate(hand) if j != i]
+        options = ["C"] if e is None else [sd for sd, v in (("L", e[0]), ("R", e[1])) if v in t]
+        for sd in options:
+            if e is None:
+                new_ends = (t[0], t[1])
+            else:
+                v = e[0] if sd == "L" else e[1]
+                out = t[1] if t[0] == v else t[0]
+                new_ends = (out, e[1]) if sd == "L" else (e[0], out)
+            score = t[0] + t[1] + (8 if t[0] == t[1] else 0)
+            score += 3 * sum(1 for x in rest if new_ends[0] in x or new_ends[1] in x)
+            score += RNG.random()
+            if best is None or score > best[0]:
+                best = (score, i, sd)
+    return best[1], (None if best[2] == "C" else best[2])
+
+
+def bot_act(room, s, full=False):
+    """Uma ação da robô (comprar uma pedra ou jogar). full=True faz a vez inteira (usado no estouro de tempo)."""
+    while room["state"] == "playing" and room["turn"] == s:
+        before = len(room["events"])
+        if playable_idx(room, s):
+            idx, side = choose_move(room, s)
+            tile = room["hands"][s][idx]
+            do_play(room, s, idx, side)
+            if room["state"] != "playing" and room["round_result"] and room["round_result"]["seat"] == s:
+                bot_say(room, s, "bateu", 0.6)
+            elif tile[0] == tile[1]:
+                bot_say(room, s, "carroca", 0.25)
+        elif room["boneyard"]:
+            do_buy(room, s, RNG.randrange(len(room["boneyard"])))
+        else:
+            resolve_turn(room)
+        for ev in room["events"][before:]:
+            if ev.get("type") == "pass":
+                bot_say(room, ev["seat"], "passou", 0.3)
+            if ev.get("type") == "round" and ev.get("seat") is not None:
+                for i in range(room["n"]):
+                    if team_of(i) != team_of(ev["seat"]):
+                        bot_say(room, i, "perdeu", 0.15)
+        if not full:
+            return
+
+
+def kick_to_bot(room, s, quicado=True):
+    """Tira o jogador da cadeira e coloca uma robô no lugar (com as mesmas pedras)."""
+    seat = room["seats"][s]
+    if not seat or seat.get("bot"):
+        return
+    sid = seat["sid"]
+    if sid:
+        if quicado:
+            socketio.emit("kicked", {"msg": "Você foi quicado da mesa por ficar sem jogar 🦵"}, to=sid)
+        SIDS.pop(sid, None)
+        try:
+            leave_room(room["code"], sid=sid, namespace="/")
+        except Exception:
+            pass
+    bot = make_bot(room, prev_token=seat["token"])
+    room["seats"][s] = bot
+    room["strikes"].pop(s, None)
+    room["turn_key"] = None
+    room["events"].append({"type": "kicked" if quicado else "left", "seat": s, "name": seat["name"], "bot": bot["name"]})
+
+
+def on_timeout(room, s):
+    room["strikes"][s] = room["strikes"].get(s, 0) + 1
+    n = room["strikes"][s]
+    room["events"].append({"type": "timeout", "seat": s, "strikes": n, "max": QUICAR_APOS})
+    bot_act(room, s, full=True)  # a robô joga por ele
+    if n >= QUICAR_APOS:
+        kick_to_bot(room, s)
+
+
+def touch_turn(room):
+    """Liga o relógio quando muda a vez (ou depois de uma compra)."""
+    if room["state"] != "playing":
+        room["turn_key"] = None
+        return
+    s = room["turn"]
+    key = (room["round_id"], s, len(room["chain"]), len(room["boneyard"]))
+    old = room["turn_key"]
+    if key == old:
+        return
+    room["turn_key"] = key
+    now = time.time()
+    seat = room["seats"][s]
+    same_turn = old is not None and old[:3] == key[:3]   # mesma vez, só comprou
+    if seat and seat.get("bot"):
+        room["deadline"] = now + (RNG.uniform(0.5, 0.9) if same_turn else RNG.uniform(1.0, 2.2))
+        room["turn_total"] = 0
+    elif same_turn:
+        room["deadline"] = max(room["deadline"], now + 12)
+    else:
+        t = TEMPO_JOGADA if seat and seat["connected"] else TEMPO_OFFLINE
+        room["deadline"] = now + t
+        room["turn_total"] = t
+
+
+def ticker():
+    while True:
+        socketio.sleep(0.4)
+        with LOCK:
+            now = time.time()
+            for room in list(ROOMS.values()):
+                if room["state"] != "playing" or not humans_online(room) or now < room["deadline"]:
+                    continue
+                s = room["turn"]
+                if not room["seats"][s]:
+                    continue
+                if is_bot(room, s):
+                    bot_act(room, s)
+                else:
+                    on_timeout(room, s)
+                broadcast(room)
+
+
 # ----------------------------- Estado p/ clientes -----------------------------
 def public_seat(room, i):
     s = room["seats"][i]
     if not s:
         return None
-    d = {"name": s["name"], "online": s["connected"], "team": team_of(i)}
+    d = {"name": s["name"], "online": s["connected"], "team": team_of(i), "bot": bool(s.get("bot"))}
     if room["state"] != "lobby":
         d["count"] = len(room["hands"][i])
     return d
@@ -318,6 +481,8 @@ def state_for(room, token):
             required=room["required"], lastPlay=room["last_play"], roundId=room["round_id"],
             result=room["round_result"], champion=room["champion"],
             nextIn=max(0, round(room["next_at"] - time.time())) if st == "round_over" else 0,
+            turnLeft=max(0.0, room["deadline"] - time.time()) if st == "playing" and not is_bot(room, room["turn"]) else 0,
+            turnTotal=room["turn_total"],
         )
         if me is not None:
             my_turn = st == "playing" and room["turn"] == me
@@ -331,6 +496,7 @@ def state_for(room, token):
 
 def broadcast(room):
     room["last_seen"] = time.time()
+    touch_turn(room)
     events, room["events"] = room["events"], []
     for s in room["seats"]:
         if s and s["connected"] and s["sid"]:
@@ -354,17 +520,24 @@ def current(sid):
 def seat_player(room, token, name, sid):
     seat = seat_of(room, token)
     if seat is None:
-        free = [i for i, s in enumerate(room["seats"]) if s is None]
-        if free:
+        seats = room["seats"]
+        mine = [i for i, s in enumerate(seats) if s and s.get("bot") and s.get("prev_token") == token]
+        free = [i for i, s in enumerate(seats) if s is None]
+        if room["state"] != "lobby" and mine:
+            seat = mine[0]                      # voltou: pega de volta a cadeira que a robô estava cuidando
+        elif free:
             seat = free[0]
         elif room["state"] != "lobby":
-            # jogo rolando: pode assumir a cadeira de quem caiu
-            off = [i for i, s in enumerate(room["seats"]) if s and not s["connected"]]
-            if not off:
+            # jogo rolando: assume a cadeira de quem caiu, ou de uma robô
+            off = [i for i, s in enumerate(seats) if s and not s.get("bot") and not s["connected"]]
+            bots = [i for i, s in enumerate(seats) if s and s.get("bot")]
+            if not (off or bots):
                 return None
-            seat = off[0]
+            seat = (off or bots)[0]
         else:
             return None
+        room["strikes"].pop(seat, None)
+        room["turn_key"] = None
         room["seats"][seat] = {"token": token, "name": name, "sid": sid, "connected": True}
         room["events"].append({"type": "join", "name": name})
     else:
@@ -407,10 +580,10 @@ def on_list():
     with LOCK:
         out = []
         for r in ROOMS.values():
-            if r["state"] != "lobby":
+            if r["state"] != "lobby" or r["private"] or not humans_online(r):
                 continue
             players = sum(1 for s in r["seats"] if s)
-            if players == 0 or players >= r["n"]:
+            if players >= r["n"]:
                 continue
             out.append({"code": r["code"], "owner": r["owner"], "n": r["n"],
                         "players": players, "locked": bool(r["password"])})
@@ -448,6 +621,55 @@ def on_sit(data):
         broadcast(room)
 
 
+@socketio.on("solo")
+def on_solo(data):
+    """Treino contra a robô: 1x1 (você x robô) ou 2x2 (você + robô x 2 robôs)."""
+    data = data or {}
+    n = 4 if data.get("mode") == 4 else 2
+    token = str(data.get("token") or "")[:64]
+    if not token:
+        return emit("err", {"msg": "Recarregue a página"})
+    with LOCK:
+        code = new_code()
+        name = clean_name(data.get("name"))
+        room = make_room(code, n, "", name)
+        room["private"] = True
+        ROOMS[code] = room
+        seat_player(room, token, name, request.sid)
+        room["events"].clear()
+        for i in range(1, n):
+            room["seats"][i] = make_bot(room)
+        SIDS[request.sid] = (code, token)
+        join_room(code)
+        emit("joined", {"code": code})
+        reset_match(room)
+        broadcast(room)
+
+
+@socketio.on("addbots")
+def on_addbots():
+    with LOCK:
+        room, token, seat = current(request.sid)
+        if not room or seat is None or room["state"] != "lobby":
+            return
+        for i, s in enumerate(room["seats"]):
+            if s is None:
+                room["seats"][i] = make_bot(room)
+        broadcast(room)
+
+
+@socketio.on("removebot")
+def on_removebot(data):
+    with LOCK:
+        room, token, seat = current(request.sid)
+        i = (data or {}).get("seat")
+        if not room or seat is None or room["state"] != "lobby" or not isinstance(i, int) or not 0 <= i < room["n"]:
+            return
+        if is_bot(room, i):
+            room["seats"][i] = None
+            broadcast(room)
+
+
 @socketio.on("start")
 def on_start():
     with LOCK:
@@ -468,6 +690,8 @@ def on_play(data):
         if not room or seat is None:
             return
         err = do_play(room, seat, data.get("idx"), data.get("side"))
+        if not err:
+            room["strikes"].pop(seat, None)
         if err:
             emit("err", {"msg": err})
         broadcast(room)
@@ -480,6 +704,8 @@ def on_buy(data):
         if not room or seat is None:
             return
         err = do_buy(room, seat, (data or {}).get("idx"))
+        if not err:
+            room["strikes"].pop(seat, None)
         if err:
             emit("err", {"msg": err})
         broadcast(room)
@@ -525,10 +751,10 @@ def on_leave():
             name = room["seats"][seat]["name"]
             if room["state"] == "lobby":
                 room["seats"][seat] = None
+                room["events"].append({"type": "left", "name": name})
             else:
-                room["seats"][seat]["connected"] = False
                 room["seats"][seat]["sid"] = None
-            room["events"].append({"type": "left", "name": name})
+                kick_to_bot(room, seat, quicado=False)  # a robô assume e o jogo continua
         broadcast(room)
 
 
@@ -546,6 +772,8 @@ def on_disconnect(*args):
             return
         room["seats"][seat]["connected"] = False
         room["seats"][seat]["sid"] = None
+        if room["state"] == "playing" and room["turn"] == seat:
+            room["deadline"] = min(room["deadline"], time.time() + TEMPO_OFFLINE)
         if room["state"] == "lobby":
             socketio.start_background_task(free_lobby_seat, room["code"], info[1])
         broadcast(room)
@@ -570,11 +798,12 @@ def sweeper():
             now = time.time()
             for code in list(ROOMS):
                 r = ROOMS[code]
-                if not any(s and s["connected"] for s in r["seats"]) and now - r["last_seen"] > 1800:
+                if not humans_online(r) and now - r["last_seen"] > (300 if r["private"] else 1800):
                     del ROOMS[code]
 
 
 socketio.start_background_task(sweeper)
+socketio.start_background_task(ticker)
 
 
 # ----------------------------- Rotas -----------------------------

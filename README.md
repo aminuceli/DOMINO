@@ -1,4 +1,4 @@
-# 🁫 Dominó Brasileiro Online
+# 🎲 Dominó Brasileiro Online
 
 Dominó multiplayer para celular: salas **1x1** ou **2x2**, regras brasileiras, placar, emojis e mensagens de zueira/raiva.
 
@@ -11,7 +11,14 @@ Dominó multiplayer para celular: salas **1x1** ou **2x2**, regras brasileiras, 
 - **Trancou:** ganha quem tiver menos pontos na mão (no 2x2, soma da dupla). Empate: ninguém marca.
 - **4 mãos ganhas = 1 partida · 2 partidas (melhor de 3) = queda.**
 
-Para mudar os números, edite o topo do `app.py` (`MAOS_PARA_PARTIDA`, `PARTIDAS_PARA_QUEDA`, `TEMPO_ENTRE_MAOS`).
+## Robô, tempo e "quicar"
+- **Treinar contra a robô:** "Eu x Robô" (1x1) ou "2x2 com robôs" (você + robô parceira x 2 robôs). Essas salas são privadas.
+- No lobby, **🤖 Completar com robôs** preenche as cadeiras vazias. Toque numa robô para tirá-la.
+- Cada jogada tem **30 s**. Estourou o tempo: a robô joga por você. **2 estouros seguidos = quicado** 🦵 e a robô assume a vaga, com as mesmas pedras.
+- Quem cai da internet tem só 8 s por jogada. Quem sai da partida também é substituído por uma robô.
+- Quem foi quicado pode entrar de novo na sala (pelo código) e pega a vaga de volta. Uma pessoa nova também pode entrar no lugar de uma robô no meio do jogo.
+
+Para mudar os números, edite o topo do `app.py` (`MAOS_PARA_PARTIDA`, `PARTIDAS_PARA_QUEDA`, `TEMPO_ENTRE_MAOS`, `TEMPO_JOGADA`, `TEMPO_OFFLINE`, `QUICAR_APOS`).
 
 ## Testar no PC
 ```

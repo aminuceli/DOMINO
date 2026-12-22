@@ -10,8 +10,8 @@
 <meta name="apple-mobile-web-app-title" content="Dominó">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
-<title>Dominó Brasileiro 🁫</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🁫</text></svg>">
+<title>Dominó Brasileiro 🎲</title>
+<link rel="icon" type="image/png" href="/static/icons/icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@600;800;900&display=swap" rel="stylesheet">
 <script src="/static/socket.io.min.js"></script>
@@ -274,6 +274,17 @@ details.rules li{margin:5px 0}
   .status{font-size:17px}
   .bone .bk{width:30px;height:54px}
 }
+.bot-tag{position:absolute;top:-6px;right:-10px;font-size:15px}
+.tmr{font-size:11px;font-weight:900;background:var(--gold);color:#2a1600;border-radius:8px;padding:0 6px;display:none}
+.opp.turn .tmr{display:inline-block}
+.tmr.hot{background:#ff5d6c;color:#fff;animation:blink .5s infinite alternate}
+.tbar{height:5px;border-radius:4px;background:rgba(255,255,255,.12);margin:0 4px 5px;overflow:hidden;opacity:0;transition:opacity .2s}
+.tbar.on{opacity:1}
+.tbar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,#ffe07a,#ffb627);border-radius:4px;transition:width .25s linear}
+.tbar.hot i{background:linear-gradient(90deg,#ff7f8a,#e0394a)}
+.seat .x{position:absolute;top:-8px;right:-8px;background:#e0394a;border-radius:50%;width:22px;height:22px;font-size:12px;display:grid;place-items:center}
+.solo{display:flex;gap:10px}
+.solo .btn{flex:1;font-size:15px;padding:12px 10px}
 .rain{position:fixed;top:-60px;font-size:34px;z-index:60;pointer-events:none;animation:fall linear forwards}
 @keyframes fall{to{transform:translateY(115vh) rotate(540deg)}}
 .offline{position:fixed;top:0;left:0;right:0;z-index:70;background:#e0394a;text-align:center;font-weight:900;padding:6px;display:none}
@@ -296,6 +307,11 @@ details.rules li{margin:5px 0}
     <div class="row">
       <button class="btn blue" id="c2">⚔️ Criar 1x1</button>
       <button class="btn red" id="c4">👥 Criar 2x2</button>
+    </div>
+    <div class="or">— treinar contra a robô 🤖 —</div>
+    <div class="solo">
+      <button class="btn ghost" id="solo2">🤖 Eu x Robô</button>
+      <button class="btn ghost" id="solo4">🤖 2x2 com robôs</button>
     </div>
     <div class="or">— salas abertas —</div>
     <div class="rooms" id="rooms"><div class="norooms">Procurando salas…</div></div>
@@ -336,6 +352,9 @@ details.rules li{margin:5px 0}
     <button class="btn ghost" id="leaveBtn" style="flex:.5">Sair</button>
     <button class="btn" id="startBtn" disabled>▶️ Começar</button>
   </div>
+  <div class="row" style="width:100%;max-width:340px">
+    <button class="btn blue" id="botsBtn">🤖 Completar com robôs</button>
+  </div>
 </section>
 
 <!-- ================= JOGO ================= -->
@@ -348,6 +367,7 @@ details.rules li{margin:5px 0}
   </div>
   <div class="me" id="meArea">
     <div class="sidepick" id="sidepick"></div>
+    <div class="tbar" id="tbar"><i></i></div>
     <div class="mebar" id="mebar">
       <div class="av" id="myAv">?</div>
       <div class="status" id="status">…</div>
@@ -451,7 +471,7 @@ $('#joinBtn').onclick = ()=>joinRoom($('#code').value.trim().toUpperCase());
 function askPass(code){ const p = prompt('🔒 Sala com senha. Digite a senha:'); if(p!==null && p.trim()) joinRoom(code, p.trim()); }
 function renderRooms(list){
   const box=$('#rooms'); box.innerHTML='';
-  if(!list.length){ box.appendChild(el('div','norooms','Nenhuma sala aberta agora. Crie uma! 🁫')); return; }
+  if(!list.length){ box.appendChild(el('div','norooms','Nenhuma sala aberta agora. Crie uma! 🎲')); return; }
   list.forEach(r=>{
     const b=el('button','room');
     b.append(el('span','md'+(r.n===4?' m4':''), r.n===4?'2x2':'1x1'), el('span','who',(r.locked?'🔒 ':'')+'Sala de '+r.owner), el('span','pl',`👤 ${r.players}/${r.n}`));
@@ -485,22 +505,35 @@ function renderLobby(){
   S.seats.forEach((s,i)=>{
     const d = el('button','seat s'+i+' t'+(i%2));
     if(s){ d.classList.add('taken'); if(i===S.me) d.classList.add('mine'); if(!s.online) d.classList.add('off');
-      d.append(el('div','av',initial(s.name)), el('div','',s.name + (i===S.me?' (você)':''))); d.querySelector('.av').classList.add('t'+(i%2)); d.querySelector('.av').style.margin='0 auto 4px'; }
+      d.append(el('div','av', s.bot ? '🤖' : initial(s.name)), el('div','',s.name + (i===S.me?' (você)':''))); d.querySelector('.av').classList.add('t'+(i%2)); d.querySelector('.av').style.margin='0 auto 4px';
+      if(s.bot){ d.appendChild(el('span','x','✕')); d.onclick=()=>socket.emit('removebot',{seat:i}); } }
     else { d.append(el('div','',  '🪑'), el('div','', S.n===4 ? (i%2? 'Dupla 🔴':'Dupla 🔵') : 'Livre')); d.onclick=()=>socket.emit('sit',{seat:i}); }
     box.appendChild(d);
   });
   const full = S.seats.every(s=>s && s.online);
   $('#startBtn').disabled = !full;
   const faltam = S.seats.filter(s=>!s).length;
+  $('#botsBtn').style.display = faltam ? '' : 'none';
   $('#lobbyHint').textContent = faltam ? `Faltam ${faltam} jogador${faltam>1?'es':''}… manda o código! 📲` : (S.n===4 ? 'Parceiros sentam de frente 🤝 · Tudo pronto!' : 'Tudo pronto! Bora? 🔥');
 }
 const shareLink = ()=> location.origin + '/?sala=' + S.code;
 $('#shareBtn').onclick = ()=>{
-  const txt = `Bora jogar dominó? 🁫 Sala ${S.code}: ${shareLink()}`;
+  const txt = `Bora jogar dominó? 🎲 Sala ${S.code}: ${shareLink()}`;
   if(navigator.share) navigator.share({title:'Dominó', text:txt}).catch(()=>{}); else window.open('https://wa.me/?text='+encodeURIComponent(txt));
 };
 $('#copyBtn').onclick = ()=>{ navigator.clipboard?.writeText(shareLink()).then(()=>toast('Link copiado! 🔗'), ()=>toast(shareLink(), 4000)); };
 $('#startBtn').onclick = ()=>{ ac(); socket.emit('start'); };
+$('#botsBtn').onclick = ()=>{ ac(); socket.emit('addbots'); };
+const solo = mode=>{ ac(); const n=getName(); if(!n) return; if(isTouch && !fsEl() && fsSupported() && !isStandalone()) enterFs(); socket.emit('solo',{name:n,mode,token}); };
+$('#solo2').onclick = ()=>solo(2);
+$('#solo4').onclick = ()=>solo(4);
+socket.on('kicked', d=>{
+  localStorage.removeItem('dom_room'); S=null; history.replaceState(null,'','/'); closeSheets(); show('home'); releaseWake();
+  const card=$('#mcard'); card.innerHTML='';
+  card.append(el('div','big','🦵'), el('h2','','Você foi quicado!'), el('div','why', 'Ficou sem jogar e a robô assumiu sua vaga. Entre de novo na sala para pegar seu lugar de volta.'));
+  const ok=el('button','btn','Entendi'); ok.style.marginTop='12px'; ok.onclick=closeModal; card.appendChild(ok);
+  $('#modal').classList.add('on'); SFX.lose(); vibrate([80,60,80]);
+});
 function leave(){ socket.emit('leave'); localStorage.removeItem('dom_room'); S=null; history.replaceState(null,'','/'); closeModal(); closeSheets(); show('home'); releaseWake(); }
 $('#leaveBtn').onclick = leave;
 $('#exitBtn').onclick = ()=>{ if(confirm('Sair da partida? Outra pessoa poderá entrar no seu lugar.')) leave(); };
@@ -508,14 +541,34 @@ $('#exitBtn').onclick = ()=>{ if(confirm('Sair da partida? Outra pessoa poderá 
 // ===================== jogo =====================
 function render(){
   if(!S) return;
-  if(S.state==='lobby'){ closeModal(); closeSheets(); return renderLobby(); }
+  if(S.state==='lobby'){ closeModal(); closeSheets(); requestWake(); return renderLobby(); }
   show('game'); requestWake();
   renderScore(); renderOpps(); renderBoard(); renderMe(); renderBuy(); renderResult();
   // sons de turno
   const myTurnNow = S.state==='playing' && S.turn===S.me;
   const myTurnBefore = prev && prev.state==='playing' && prev.turn===prev.me && prev.roundId===S.roundId;
   if(myTurnNow && !myTurnBefore){ SFX.turn(); vibrate(60); }
+  turnEnd = S.state==='playing' && S.turnLeft>0 ? performance.now()/1000 + S.turnLeft : 0;
+  turnTotal = S.turnTotal || 30; tickTimer();
 }
+// ===================== relógio da jogada =====================
+let turnEnd = 0, turnTotal = 30, lastBeep = -1;
+function tickTimer(){
+  const bar = $('#tbar');
+  if(!S || S.state!=='playing' || !turnEnd){ bar.classList.remove('on'); return; }
+  const left = Math.max(0, turnEnd - performance.now()/1000), secs = Math.ceil(left), hot = left <= 6;
+  const mine = S.turn===S.me;
+  bar.classList.add('on'); bar.classList.toggle('hot', hot);
+  bar.firstElementChild.style.width = (100*left/turnTotal).toFixed(1)+'%';
+  const pill = document.querySelector(`.opp[data-seat="${S.turn}"] .tmr`);
+  if(pill){ pill.textContent = '⏱ '+secs; pill.classList.toggle('hot', hot); }
+  if(mine){
+    const st=$('#status'); const base = st.dataset.base || st.textContent;
+    st.textContent = base + `  ⏱${secs}s`;
+    if(hot && secs!==lastBeep && secs>0){ lastBeep=secs; tone(1200,.06,'square',.1); vibrate(25); }
+  }
+}
+setInterval(tickTimer, 250);
 
 function renderScore(){
   const sc = $('#score'); sc.innerHTML='';
@@ -538,10 +591,12 @@ function renderOpps(){
     const d = el('div','opp '+pos+' t'+(i%2)); d.dataset.seat=i;
     if(S.state==='playing' && S.turn===i) d.classList.add('turn');
     if(!s.online) d.classList.add('off');
-    const av = el('div','av', initial(s.name));
+    const av = el('div','av', s.bot ? s.name.split(' ').pop().charAt(0).toUpperCase() : initial(s.name));
+    if(s.bot) av.appendChild(el('span','bot-tag','🤖'));
     if(S.n===4 && i%2===myTeam()) av.appendChild(el('span','partner-tag','🤝'));
     d.appendChild(av);
     d.appendChild(el('div','nm', s.online ? s.name : s.name+' 📴'));
+    d.appendChild(el('span','tmr',''));
     const bk = el('div','backs'); const c = s.count||0;
     for(let k=0;k<Math.min(c,8);k++) bk.appendChild(el('span','back'));
     d.appendChild(bk); d.appendChild(el('div','cnt', c + (c===1?' pedra 😱':' pedras')));
@@ -624,6 +679,7 @@ function renderMe(){
     else if(S.required) st.textContent = `Sua vez! Comece com a ${S.required[0]}|${S.required[1]}`;
     else st.textContent = 'Sua vez! Toque numa pedra brilhando ✨';
   } else st.textContent = `Vez de ${nameOf(S.turn)}…`;
+  st.dataset.base = st.textContent;
   const m = $('#monte'); if(S.n===2){ m.style.display=''; m.textContent = '🎴 Monte: '+S.boneyard; } else m.style.display='none';
 
   const hand = $('#hand'); hand.innerHTML='';
@@ -685,7 +741,7 @@ function renderResult(){
     big = mine ? '🏆' : '😭';
     title = mine ? 'CAMPEÕES DA QUEDA!' : 'Perdeu a queda…';
     why = (S.n===4 ? 'Dupla ' : '') + teamName(r.champion) + ' levou a queda!';
-    mine ? (SFX.win(), rain(['🏆','🎉','🥳','⭐','🁫'])) : (SFX.lose(), rain(['😭','💧','🐔']));
+    mine ? (SFX.win(), rain(['🏆','🎉','🥳','⭐','🎲'])) : (SFX.lose(), rain(['😭','💧','🐔']));
   } else if(r.kind==='batida'){
     const who = nameOf(r.seat);
     big = r.carroca ? '🐴' : (mine ? '🎉' : '😤');
@@ -744,7 +800,12 @@ function onEvent(e){
   else if(e.type==='buy'){ if(e.seat!==S?.me) bubbleAt(e.seat, 'Comprando… 🛒', 'sys'); }
   else if(e.type==='play'){ if(e.seat!==S?.me) SFX.clack(); }
   else if(e.type==='join'){ toast(`${e.name} entrou 👋`); }
-  else if(e.type==='left'){ toast(`${e.name} saiu 🚪`); }
+  else if(e.type==='left'){ toast(e.bot ? `${e.name} saiu 🚪 ${e.bot} 🤖 assumiu` : `${e.name} saiu 🚪`); }
+  else if(e.type==='timeout'){
+    bubbleAt(e.seat, '⏰ Tempo esgotado!', 'sys');
+    if(e.seat===S?.me && e.strikes < e.max){ toast(`⏰ Seu tempo acabou e a robô jogou por você! Mais ${e.max-e.strikes} vez e você é quicado 🦵`, 4000); vibrate([100,50,100]); }
+  }
+  else if(e.type==='kicked'){ toast(`🦵 ${e.name} foi quicado! ${e.bot} 🤖 assumiu`, 3500); }
   else if(e.type==='deal'){ shownResult=null; closeModal(); }
 }
 
@@ -848,9 +909,37 @@ paintFs();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
 
 // ===================== tela ligada & resize =====================
-async function requestWake(){ try{ if('wakeLock' in navigator && !wakeLock){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', ()=>wakeLock=null); } }catch(e){} }
-function releaseWake(){ try{ wakeLock && wakeLock.release(); }catch(e){} wakeLock=null; }
-document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && S && S.state!=='lobby') requestWake(); });
+// Trava a tela ligada: usa a Wake Lock API e, se o aparelho não tiver (iPhone antigo etc.),
+// toca um vídeo preto minúsculo e mudo em loop, o que também impede a tela de apagar.
+let wakeWanted = false, noSleepVid = null;
+function noSleepVideo(){
+  if(noSleepVid) return noSleepVid;
+  const v = document.createElement('video');
+  v.setAttribute('playsinline',''); v.setAttribute('muted',''); v.muted = true; v.loop = true;
+  v.style.cssText = 'position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px;top:-10px';
+  const s1 = document.createElement('source'); s1.src='/static/nosleep.webm'; s1.type='video/webm';
+  const s2 = document.createElement('source'); s2.src='/static/nosleep.mp4'; s2.type='video/mp4';
+  v.append(s1, s2); document.body.appendChild(v); noSleepVid = v; return v;
+}
+async function requestWake(){
+  wakeWanted = true;
+  let ok = false;
+  try{
+    if('wakeLock' in navigator){
+      if(!wakeLock){ wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', ()=>{ wakeLock=null; }); }
+      ok = true;
+    }
+  }catch(e){ ok = false; }
+  if(!ok){ try{ const v = noSleepVideo(); if(v.paused) v.play().catch(()=>{}); }catch(e){} }
+}
+function releaseWake(){
+  wakeWanted = false;
+  try{ wakeLock && wakeLock.release(); }catch(e){} wakeLock=null;
+  try{ noSleepVid && noSleepVid.pause(); }catch(e){}
+}
+// o navegador solta a trava quando o app vai para o fundo: pede de novo ao voltar e a cada toque
+document.addEventListener('visibilitychange', ()=>{ if(document.visibilityState==='visible' && wakeWanted) requestWake(); });
+document.addEventListener('pointerdown', ()=>{ if(S && (wakeWanted || S.state)) requestWake(); }, {passive:true});
 let rz; const onRz = ()=>{ clearTimeout(rz); rz=setTimeout(()=>{ if(S && S.state!=='lobby'){ renderBoard(); renderMe(); } }, 120); };
 window.addEventListener('resize', onRz); window.addEventListener('orientationchange', onRz);
 </script>
