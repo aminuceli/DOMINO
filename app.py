@@ -429,6 +429,7 @@ def touch_turn(room):
     if seat and seat.get("bot"):
         room["deadline"] = now + (RNG.uniform(0.5, 0.9) if same_turn else RNG.uniform(1.0, 2.2))
         room["turn_total"] = 0
+        socketio.start_background_task(wake_turn, room["code"], key, room["deadline"] - now)
     elif same_turn:
         room["deadline"] = max(room["deadline"], now + 12)
     else:
@@ -437,22 +438,68 @@ def touch_turn(room):
         room["turn_total"] = t
 
 
+# "Motor" das robôs e do relógio. Roda em segundo plano; se cair, é religado sozinho.
+TICK = {"beat": 0.0, "spawned": 0.0, "errors": 0, "last_error": ""}
+
+
+def run_turn(room):
+    """Executa a jogada da robô (ou o estouro de tempo) se já passou da hora."""
+    if room["state"] != "playing" or not humans_online(room) or time.time() < room["deadline"]:
+        return
+    s = room["turn"]
+    if not room["seats"][s]:
+        return
+    try:
+        if is_bot(room, s):
+            bot_act(room, s)
+        else:
+            on_timeout(room, s)
+    except Exception as e:  # nunca deixa a mesa travada: joga qualquer pedra válida
+        TICK["errors"] += 1
+        TICK["last_error"] = repr(e)
+        app.logger.exception("erro na jogada automática")
+        room["deadline"] = time.time() + 1
+        if room["state"] == "playing" and room["turn"] == s:
+            pl = playable_idx(room, s)
+            if pl:
+                do_play(room, s, pl[0], None)
+            elif room["boneyard"]:
+                do_buy(room, s, 0)
+    broadcast(room)
+
+
 def ticker():
     while True:
         socketio.sleep(0.4)
-        with LOCK:
-            now = time.time()
-            for room in list(ROOMS.values()):
-                if room["state"] != "playing" or not humans_online(room) or now < room["deadline"]:
-                    continue
-                s = room["turn"]
-                if not room["seats"][s]:
-                    continue
-                if is_bot(room, s):
-                    bot_act(room, s)
-                else:
-                    on_timeout(room, s)
-                broadcast(room)
+        TICK["beat"] = time.time()
+        try:
+            with LOCK:
+                for room in list(ROOMS.values()):
+                    try:
+                        run_turn(room)
+                    except Exception as e:
+                        TICK["errors"] += 1
+                        TICK["last_error"] = repr(e)
+                        app.logger.exception("erro no motor")
+        except Exception as e:
+            TICK["errors"] += 1
+            TICK["last_error"] = repr(e)
+
+
+def ensure_ticker():
+    now = time.time()
+    if now - TICK["beat"] > 3 and now - TICK["spawned"] > 5:
+        TICK["spawned"] = now
+        socketio.start_background_task(ticker)
+
+
+def wake_turn(code, key, delay):
+    """Despertador de reserva: cada vez de robô tem o seu, mesmo se o motor estiver parado."""
+    socketio.sleep(delay + 0.15)
+    with LOCK:
+        room = ROOMS.get(code)
+        if room and room["turn_key"] == key:
+            run_turn(room)
 
 
 # ----------------------------- Estado p/ clientes -----------------------------
@@ -496,6 +543,7 @@ def state_for(room, token):
 
 def broadcast(room):
     room["last_seen"] = time.time()
+    ensure_ticker()
     touch_turn(room)
     events, room["events"] = room["events"], []
     for s in room["seats"]:
@@ -803,7 +851,7 @@ def sweeper():
 
 
 socketio.start_background_task(sweeper)
-socketio.start_background_task(ticker)
+ensure_ticker()
 
 
 # ----------------------------- Rotas -----------------------------
@@ -854,7 +902,10 @@ def service_worker():
 
 @app.route("/health")
 def health():
-    return {"ok": True, "salas": len(ROOMS)}
+    import sys
+    return {"ok": True, "salas": len(ROOMS), "motor_ok": time.time() - TICK["beat"] < 3,
+            "motor_ultimo_sinal_seg": round(time.time() - TICK["beat"], 1),
+            "erros": TICK["errors"], "ultimo_erro": TICK["last_error"], "python": sys.version.split()[0]}
 
 
 if __name__ == "__main__":
