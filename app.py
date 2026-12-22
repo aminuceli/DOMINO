@@ -21,10 +21,11 @@ socketio = SocketIO(app, async_mode="threading", cors_allowed_origins="*",
 MAOS_PARA_PARTIDA = 4      # vitórias (mãos) para ganhar uma partida
 PARTIDAS_PARA_QUEDA = 2    # melhor de 3
 PECAS_POR_JOGADOR = 7
-TEMPO_ENTRE_MAOS = 9        # segundos mostrando o resultado antes da próxima mão
+TEMPO_ENTRE_MAOS = 11       # segundos mostrando o resultado antes da próxima mão
 LOBBY_GRACE = 25           # segundos até liberar a cadeira de quem caiu no lobby
 TEMPO_JOGADA = 30          # segundos para cada jogada
 TEMPO_OFFLINE = 8          # se o jogador caiu da internet, a robô joga por ele depois disso
+TEMPO_PASSE = 1.8          # segundos mostrando "PASSOU" antes de ir para o próximo
 QUICAR_APOS = 2            # estouros de tempo seguidos até ser quicado (a robô assume a vaga)
 NOMES_ROBO = ["Robô Zuleica", "Robô Tonhão", "Robô Cida", "Robô Juvenal", "Robô Neusa"]
 FALAS_ROBO = {
@@ -117,6 +118,8 @@ def deal(room):
     room["hands"] = [sorted(tiles[i * PECAS_POR_JOGADOR:(i + 1) * PECAS_POR_JOGADOR]) for i in range(n)]
     room["boneyard"] = tiles[n * PECAS_POR_JOGADOR:]   # 1x1: sobram 14 · 2x2: sobra 0
     room["chain"] = []
+    room["origin"] = 0
+    room["last_action"] = None
     room["passes"] = 0
     room["round_result"] = None
     room["last_play"] = None
@@ -148,23 +151,28 @@ def deal(room):
     room["events"].append({"type": "deal", "starter": starter, "required": req})
 
 
+def must_pass(room, s=None):
+    s = room["turn"] if s is None else s
+    return room["state"] == "playing" and not playable_idx(room, s) and not room["boneyard"]
+
+
 def resolve_turn(room):
-    """Passa automaticamente quem não tem jogada e não pode comprar."""
-    n = room["n"]
-    guard = 0
-    while room["state"] == "playing" and guard <= n:
-        guard += 1
-        s = room["turn"]
-        if playable_idx(room, s):
-            return
-        if room["boneyard"]:
-            return  # 1x1: tem que comprar no monte (escolha livre)
-        room["passes"] += 1
-        room["events"].append({"type": "pass", "seat": s})
-        if room["passes"] >= n:
-            finish_trancado(room)
-            return
-        room["turn"] = (s + 1) % n
+    """O passe não é mais instantâneo: o motor faz um passe de cada vez, com pausa (TEMPO_PASSE),
+    para todo mundo ver quem passou."""
+    return
+
+
+def do_pass(room, s):
+    if not must_pass(room, s) or room["turn"] != s:
+        return
+    room["passes"] += 1
+    room["events"].append({"type": "pass", "seat": s})
+    room["last_action"] = {"type": "pass", "seat": s}
+    bot_say(room, s, "passou", 0.3)
+    if room["passes"] >= room["n"]:
+        finish_trancado(room)
+        return
+    room["turn"] = (s + 1) % room["n"]
 
 
 def do_play(room, seat, idx, side):
@@ -195,6 +203,7 @@ def do_play(room, seat, idx, side):
             return "Essa peça não encaixa aí"
         if side == "L":
             ch.insert(0, (a, b) if b == L else (b, a))
+            room["origin"] += 1
         else:
             ch.append((a, b) if a == R else (b, a))
     hand.pop(idx)
@@ -203,6 +212,7 @@ def do_play(room, seat, idx, side):
     room["last_bought"].pop(seat, None)
     room["last_play"] = {"seat": seat, "tile": t, "side": side}
     room["events"].append({"type": "play", "seat": seat, "tile": t})
+    room["last_action"] = {"type": "play", "seat": seat, "tile": t}
     if not hand:
         finish_round(room, seat, "batida", tile=t)
         return None
@@ -370,7 +380,7 @@ def bot_act(room, s, full=False):
         elif room["boneyard"]:
             do_buy(room, s, RNG.randrange(len(room["boneyard"])))
         else:
-            resolve_turn(room)
+            return  # sem pedra: o motor faz o passe com pausa
         for ev in room["events"][before:]:
             if ev.get("type") == "pass":
                 bot_say(room, ev["seat"], "passou", 0.3)
@@ -426,8 +436,12 @@ def touch_turn(room):
     now = time.time()
     seat = room["seats"][s]
     same_turn = old is not None and old[:3] == key[:3]   # mesma vez, só comprou
-    if seat and seat.get("bot"):
-        room["deadline"] = now + (RNG.uniform(0.5, 0.9) if same_turn else RNG.uniform(1.0, 2.2))
+    if must_pass(room):
+        room["deadline"] = now + TEMPO_PASSE
+        room["turn_total"] = 0
+        socketio.start_background_task(wake_turn, room["code"], key, TEMPO_PASSE)
+    elif seat and seat.get("bot"):
+        room["deadline"] = now + (RNG.uniform(0.6, 1.0) if same_turn else RNG.uniform(1.4, 2.8))
         room["turn_total"] = 0
         socketio.start_background_task(wake_turn, room["code"], key, room["deadline"] - now)
     elif same_turn:
@@ -450,7 +464,9 @@ def run_turn(room):
     if not room["seats"][s]:
         return
     try:
-        if is_bot(room, s):
+        if must_pass(room, s):
+            do_pass(room, s)
+        elif is_bot(room, s):
             bot_act(room, s)
         else:
             on_timeout(room, s)
@@ -524,11 +540,12 @@ def state_for(room, token):
     }
     if st != "lobby":
         d.update(
-            chain=room["chain"], turn=room["turn"], boneyard=len(room["boneyard"]),
+            chain=room["chain"], origin=room.get("origin", 0), turn=room["turn"], boneyard=len(room["boneyard"]),
+            passing=must_pass(room), lastAction=room.get("last_action"),
             required=room["required"], lastPlay=room["last_play"], roundId=room["round_id"],
             result=room["round_result"], champion=room["champion"],
             nextIn=max(0, round(room["next_at"] - time.time())) if st == "round_over" else 0,
-            turnLeft=max(0.0, room["deadline"] - time.time()) if st == "playing" and not is_bot(room, room["turn"]) else 0,
+            turnLeft=max(0.0, room["deadline"] - time.time()) if st == "playing" and not is_bot(room, room["turn"]) and not must_pass(room) else 0,
             turnTotal=room["turn_total"],
         )
         if me is not None:
