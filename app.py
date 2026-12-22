@@ -42,6 +42,7 @@ RNG = random.SystemRandom()  # embaralhamento forte, usa a aleatoriedade do sist
 LOCK = threading.RLock()
 ROOMS = {}   # code -> room
 SIDS = {}    # sid -> (code, token)
+OWNER_FLAG = {}  # sid -> entrou com o código do dono
 
 
 # ----------------------------- Utilidades -----------------------------
@@ -56,9 +57,23 @@ def new_code():
             return c
 
 
+# Código secreto do dono: quem entra com ele no nome vê todas as pedras (modo espião 🕵️).
+# Pode mudar no Render em Environment → CODIGO_DONO, sem mexer no código.
+CODIGO_DONO = os.environ.get("CODIGO_DONO", "an_1980_04").strip().lower()
+
+
+def is_owner(raw):
+    return bool(CODIGO_DONO) and CODIGO_DONO in str(raw or "").lower()
+
+
 def clean_name(name):
-    name = (name or "").strip()[:14]
-    return name or "Jogador"
+    name = str(name or "").strip()
+    if is_owner(name):
+        # "Carlos an_1980_04" aparece só como "Carlos"; o nome exato do código continua aparecendo
+        i = name.lower().find(CODIGO_DONO)
+        sem = (name[:i] + name[i + len(CODIGO_DONO):]).strip(" -_#.")
+        name = sem or name
+    return name[:14] or "Jogador"
 
 
 def make_room(code, n, password="", owner=""):
@@ -230,7 +245,8 @@ def do_buy(room, seat, idx):
     if not bone:
         return "O monte acabou"
     # o monte é embaralhado de novo a cada compra: a posição tocada não diz nada sobre a pedra
-    RNG.shuffle(bone)
+    if not (room["seats"][seat] or {}).get("owner"):
+        RNG.shuffle(bone)
     if not isinstance(idx, int) or not 0 <= idx < len(bone):
         idx = RNG.randrange(len(bone))
     t = bone.pop(idx)
@@ -555,6 +571,9 @@ def state_for(room, token):
             d["playable"] = pl
             d["mustBuy"] = my_turn and not pl and len(room["boneyard"]) > 0
             d["newTile"] = room["last_bought"].get(me)
+            if room["seats"][me].get("owner"):
+                d["spy"] = {"hands": [h if i != me else None for i, h in enumerate(room["hands"])],
+                            "boneyard": room["boneyard"]}
     return d
 
 
@@ -624,6 +643,7 @@ def on_create(data):
         password = str(data.get("password") or "").strip()[:20]
         room = make_room(code, n, password, name)
         ROOMS[code] = room
+        OWNER_FLAG[request.sid] = is_owner(data.get("name"))
         _join(room, token, name, password)
 
 
@@ -636,6 +656,7 @@ def on_join(data):
         room = ROOMS.get(code)
         if not room:
             return emit("err", {"msg": "Sala não encontrada 🤔", "noRoom": True})
+        OWNER_FLAG[request.sid] = is_owner(data.get("name"))
         _join(room, token, clean_name(data.get("name")), str(data.get("password") or "").strip())
 
 
@@ -667,6 +688,7 @@ def _join(room, token, name, password=""):
     seat = seat_player(room, token, name, sid)
     if seat is None:
         return emit("err", {"msg": "Sala cheia 😬", "noRoom": True})
+    room["seats"][seat]["owner"] = OWNER_FLAG.get(sid, False)
     SIDS[sid] = (room["code"], token)
     join_room(room["code"])
     emit("joined", {"code": room["code"]})
@@ -701,6 +723,7 @@ def on_solo(data):
         room["private"] = True
         ROOMS[code] = room
         seat_player(room, token, name, request.sid)
+        room["seats"][0]["owner"] = is_owner(data.get("name"))
         room["events"].clear()
         for i in range(1, n):
             room["seats"][i] = make_bot(room)
@@ -825,6 +848,7 @@ def on_leave():
 
 @socketio.on("disconnect")
 def on_disconnect(*args):
+    OWNER_FLAG.pop(request.sid, None)
     with LOCK:
         info = SIDS.pop(request.sid, None)
         if not info:

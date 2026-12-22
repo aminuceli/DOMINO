@@ -312,6 +312,10 @@ details.rules li{margin:5px 0}
 .seat .x{position:absolute;top:-8px;right:-8px;background:#e0394a;border-radius:50%;width:22px;height:22px;font-size:12px;display:grid;place-items:center}
 .solo{display:flex;gap:10px}
 .solo .btn{flex:1;font-size:15px;padding:12px 10px}
+.spyhand{display:flex;flex-wrap:wrap;gap:2px;justify-content:center;max-width:104px}
+.spyhand .tile{box-shadow:0 1px 0 #b9a679}
+.bone .bk.spyk{background:none;border:0;box-shadow:none;width:auto;height:auto;padding:0}
+.bone .bk.spyk::after{display:none}
 .rain{position:fixed;top:-60px;font-size:34px;z-index:60;pointer-events:none;animation:fall linear forwards}
 @keyframes fall{to{transform:translateY(115vh) rotate(540deg)}}
 .offline{position:fixed;top:0;left:0;right:0;z-index:70;background:#e0394a;text-align:center;font-weight:900;padding:6px;display:none}
@@ -329,7 +333,7 @@ details.rules li{margin:5px 0}
   </div>
   <div class="sub">🇧🇷 Regras brasileiras · 1x1 ou 2x2</div>
   <div class="card">
-    <input class="field" id="name" maxlength="14" placeholder="Seu nome ou apelido" autocomplete="nickname">
+    <input class="field" id="name" maxlength="32" placeholder="Seu nome ou apelido" autocomplete="nickname">
     <input class="field" id="pass" maxlength="20" placeholder="🔒 Senha da sala (opcional)" autocomplete="off" style="font-size:15px">
     <div class="row">
       <button class="btn blue" id="c2">⚔️ Criar 1x1</button>
@@ -449,6 +453,7 @@ const PIPS_H = [[],[4],[2,6],[2,4,6],[0,2,6,8],[0,2,4,6,8],[0,1,2,6,7,8]];
 const $ = s => document.querySelector(s);
 let token = localStorage.getItem('dom_token');
 if(!token){ token = (crypto.randomUUID ? crypto.randomUUID() : (Date.now()+''+Math.random()).replace('.','')); localStorage.setItem('dom_token', token); }
+let spyOn = localStorage.getItem('dom_spy') !== '0';
 let S = null, prev = null, selected = null, shownResult = null, cdTimer = null, soundOn = localStorage.getItem('dom_sound') !== '0';
 let wakeLock = null;
 const socket = io({transports:['websocket','polling']});
@@ -646,9 +651,10 @@ function renderOpps(){
     d.appendChild(av);
     d.appendChild(el('div','nm', s.online ? s.name : s.name+' 📴'));
     d.appendChild(el('span','tmr', S.state==='playing' && S.turn===i ? (S.passing ? '🙅 sem pedra' : (s.bot ? '🤔 pensando…' : 'na vez')) : ''));
-    const bk = el('div','backs'); const c = s.count||0;
-    for(let k=0;k<Math.min(c,8);k++) bk.appendChild(el('span','back'));
-    d.appendChild(bk); d.appendChild(el('div','cnt', c + (c===1?' pedra 😱':' pedras')));
+    const c = s.count||0;
+    const spyH = spyOn && S.spy && S.spy.hands && S.spy.hands[i];
+    if(spyH){ const sh = el('div','spyhand'); spyH.forEach(t=>sh.appendChild(tileEl(t[0],t[1],'v', c>6 ? 8 : 10))); d.appendChild(sh); }
+    else { const bk = el('div','backs'); for(let k=0;k<Math.min(c,8);k++) bk.appendChild(el('span','back')); d.appendChild(bk); } d.appendChild(el('div','cnt', c + (c===1?' pedra 😱':' pedras')));
     box.appendChild(d);
   });
 }
@@ -767,6 +773,7 @@ function renderMe(){
   const me = S.me; const s = S.seats[me];
   const bar = $('#mebar'); const av = $('#myAv');
   av.textContent = initial(s?.name); av.className = 'av t'+(me%2);
+  av.onclick = ()=>{ if(!S.spy) return; spyOn = !spyOn; localStorage.setItem('dom_spy', spyOn?'1':'0'); vibrate(10); renderOpps(); renderBoard(); renderBuy(); };
   const myTurn = S.state==='playing' && S.turn===me;
   bar.classList.toggle('turn', myTurn);
   const st = $('#status'); st.classList.toggle('go', myTurn);
@@ -820,7 +827,9 @@ function renderBuy(){
   if(!(S.state==='playing' && S.mustBuy)){ st.classList.remove('on'); return; }
   $('#buyTitle').textContent = `🛒 Sem pedra! Toque numa do monte (restam ${S.boneyard})`;
   const b = $('#bone'); b.innerHTML='';
+  const spyB = spyOn && S.spy && S.spy.boneyard;
   for(let i=0;i<S.boneyard;i++){ const k = el('button','bk');
+    if(spyB && spyB[i]){ k.classList.add('spyk'); k.appendChild(tileEl(spyB[i][0], spyB[i][1], 'v', window.innerWidth>=900 ? 22 : 17)); }
     k.style.transform = `translateY(${(Math.random()*6-3).toFixed(1)}px) rotate(${(Math.random()*14-7).toFixed(1)}deg)`; k.onclick=()=>{ if(k.disabled) return; b.querySelectorAll('.bk').forEach(x=>x.disabled=true); k.style.visibility='hidden'; socket.emit('buy',{idx:i}); SFX.buy(); vibrate(15); }; b.appendChild(k); }
   st.classList.add('on');
 }
