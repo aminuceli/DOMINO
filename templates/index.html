@@ -312,7 +312,15 @@ details.rules li{margin:5px 0}
 .seat .x{position:absolute;top:-8px;right:-8px;background:#e0394a;border-radius:50%;width:22px;height:22px;font-size:12px;display:grid;place-items:center}
 .solo{display:flex;gap:10px}
 .solo .btn{flex:1;font-size:15px;padding:12px 10px}
-.spyhand{display:flex;flex-wrap:wrap;gap:2px;justify-content:center;max-width:104px}
+.spyhand{display:flex;flex-wrap:wrap;gap:3px;justify-content:center;width:max-content;max-width:104px}
+.opp.top .spyhand{max-width:240px}
+.table:not(.compact) .opp.left .spyhand,.table:not(.compact) .opp.right .spyhand{max-width:120px}
+.spypop{position:fixed;inset:0;z-index:45;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);padding:12px}
+.spypop.on{display:flex;animation:pop2 .2s}
+.spypop .box{background:linear-gradient(#2a5a3b,#14301f);border:3px solid var(--gold);border-radius:20px;padding:12px;max-width:96vw;
+ display:flex;flex-direction:column;gap:10px;box-shadow:0 20px 50px rgba(0,0,0,.6)}
+.spypop .who{font-weight:900;font-size:14px;margin-bottom:4px}
+.spypop .tiles{display:flex;flex-wrap:wrap;gap:5px}
 .spyhand .tile{box-shadow:0 1px 0 #b9a679}
 .bone .bk.spyk{background:none;border:0;box-shadow:none;width:auto;height:auto;padding:0}
 .bone .bk.spyk::after{display:none}
@@ -633,6 +641,21 @@ function stampAt(seat, txt){
   d.style.left = Math.max(90, Math.min(window.innerWidth-90, r.left+r.width/2))+'px';
   document.body.appendChild(d); setTimeout(()=>d.remove(), 2000);
 }
+// lupa secreta do dono: mostra as pedras de todos em tamanho grande
+function spyPopup(){
+  if(!(spyOn && S && S.spy)) return;
+  let pop = $('#spypop');
+  if(!pop){ pop = el('div','spypop'); pop.id='spypop'; pop.onclick=()=>pop.classList.remove('on'); document.body.appendChild(pop); }
+  pop.innerHTML=''; const box = el('div','box');
+  const sz = Math.max(20, Math.min(34, Math.floor((window.innerWidth-60)/8)));
+  S.spy.hands.forEach((h,i)=>{
+    if(!h || i===S.me) return;
+    const row = el('div'); row.appendChild(el('div','who', (S.seats[i]?.bot?'🤖 ':'') + nameOf(i) + ` · ${h.length} pedra${h.length!==1?'s':''}`));
+    const ts = el('div','tiles'); h.forEach(t=>ts.appendChild(tileEl(t[0],t[1],'v',sz))); row.appendChild(ts); box.appendChild(row);
+  });
+  pop.appendChild(box); pop.classList.add('on'); vibrate(10);
+  clearTimeout(pop._t); pop._t = setTimeout(()=>pop.classList.remove('on'), 4000);
+}
 // ===================== relógio da jogada =====================
 let turnEnd = 0, turnTotal = 30, lastBeep = -1;
 function tickTimer(){
@@ -683,7 +706,12 @@ function renderOpps(){
     d.appendChild(el('span','tmr', S.state==='playing' && S.turn===i ? (S.passing ? '🙅 sem pedra' : (s.bot ? '🤔 pensando…' : 'na vez')) : ''));
     const c = s.count||0;
     const spyH = spyOn && S.spy && S.spy.hands && S.spy.hands[i];
-    if(spyH){ const sh = el('div','spyhand'); spyH.forEach(t=>sh.appendChild(tileEl(t[0],t[1],'v', c>6 ? 8 : 10))); d.appendChild(sh); }
+    if(spyH){
+      const big = window.innerWidth >= 900, compact = $('#table').classList.contains('compact');
+      const sz = S.n===2 ? (big ? 26 : (c>8 ? 15 : 20)) : compact ? (c>7 ? 9 : 12) : (big ? 20 : 14);
+      const sh = el('div','spyhand'); spyH.forEach(t=>sh.appendChild(tileEl(t[0],t[1],'v', sz))); d.appendChild(sh);
+      d.style.cursor='pointer'; d.onclick=(ev)=>{ ev.stopPropagation(); spyPopup(); };
+    }
     else { const bk = el('div','backs'); for(let k=0;k<Math.min(c,8);k++) bk.appendChild(el('span','back')); d.appendChild(bk); } d.appendChild(el('div','cnt', c + (c===1?' pedra 😱':' pedras')));
     box.appendChild(d);
   });
