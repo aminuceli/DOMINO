@@ -60,7 +60,7 @@ details.rules summary{font-weight:900;cursor:pointer}
 details.rules li{margin:5px 0}
 
 /* ---------- lobby ---------- */
-#lobby{flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:16px}
+#lobby{flex-direction:column;align-items:center;justify-content:safe center;padding:20px 20px 76px;gap:14px;overflow:auto}
 .codebox{text-align:center}
 .codebox .lbl{font-weight:800;opacity:.8}
 .codebox .code{font-family:'Lilita One';font-size:64px;letter-spacing:10px;color:var(--gold);text-shadow:0 4px 0 #6b4a00}
@@ -316,6 +316,10 @@ details.rules li{margin:5px 0}
 .spyhand .tile{box-shadow:0 1px 0 #b9a679}
 .bone .bk.spyk{background:none;border:0;box-shadow:none;width:auto;height:auto;padding:0}
 .bone .bk.spyk::after{display:none}
+.levels{display:flex;gap:6px;background:rgba(0,0,0,.3);border-radius:14px;padding:4px}
+.levels button{flex:1;padding:8px 4px;border-radius:10px;background:none;color:#fff;font-weight:900;font-size:14px;opacity:.7}
+.levels button.on{opacity:1;color:#2a1600;background:linear-gradient(#ffe07a,#ffb627);box-shadow:0 2px 0 #b57400}
+.lvlhint{font-size:12px;opacity:.75;text-align:center;font-weight:800;margin-top:-4px}
 .rain{position:fixed;top:-60px;font-size:34px;z-index:60;pointer-events:none;animation:fall linear forwards}
 @keyframes fall{to{transform:translateY(115vh) rotate(540deg)}}
 .offline{position:fixed;top:0;left:0;right:0;z-index:70;background:#e0394a;text-align:center;font-weight:900;padding:6px;display:none}
@@ -340,6 +344,10 @@ details.rules li{margin:5px 0}
       <button class="btn red" id="c4">👥 Criar 2x2</button>
     </div>
     <div class="or">— treinar contra a robô 🤖 —</div>
+    <div class="levels" data-lv>
+      <button data-v="facil">😊 Fácil</button><button data-v="medio">😐 Médio</button><button data-v="dificil">😈 Difícil</button>
+    </div>
+    <div class="lvlhint" id="lvlHintHome"></div>
     <div class="solo">
       <button class="btn ghost" id="solo2">🤖 Eu x Robô</button>
       <button class="btn ghost" id="solo4">🤖 2x2 com robôs</button>
@@ -383,8 +391,12 @@ details.rules li{margin:5px 0}
     <button class="btn ghost" id="leaveBtn" style="flex:.5">Sair</button>
     <button class="btn" id="startBtn" disabled>▶️ Começar</button>
   </div>
-  <div class="row" style="width:100%;max-width:340px">
-    <button class="btn blue" id="botsBtn">🤖 Completar com robôs</button>
+  <div style="width:100%;max-width:340px;display:flex;flex-direction:column;gap:6px" id="lobbyBots">
+    <div class="lvlhint" style="margin:0">Nível das robôs</div>
+    <div class="levels" data-lv="room">
+      <button data-v="facil">😊 Fácil</button><button data-v="medio">😐 Médio</button><button data-v="dificil">😈 Difícil</button>
+    </div>
+    <button class="btn blue" id="botsBtn" style="width:100%">🤖 Completar com robôs</button>
   </div>
 </section>
 
@@ -548,6 +560,8 @@ function renderLobby(){
   $('#startBtn').disabled = !full;
   const faltam = S.seats.filter(s=>!s).length;
   $('#botsBtn').style.display = faltam ? '' : 'none';
+  $('#lobbyBots').style.display = (faltam || S.seats.some(x=>x&&x.bot)) ? '' : 'none';
+  paintLevels();
   $('#lobbyHint').textContent = faltam ? `Faltam ${faltam} jogador${faltam>1?'es':''}… manda o código! 📲` : (S.n===4 ? 'Parceiros sentam de frente 🤝 · Tudo pronto!' : 'Tudo pronto! Bora? 🔥');
 }
 const shareLink = ()=> location.origin + '/?sala=' + S.code;
@@ -558,7 +572,22 @@ $('#shareBtn').onclick = ()=>{
 $('#copyBtn').onclick = ()=>{ navigator.clipboard?.writeText(shareLink()).then(()=>toast('Link copiado! 🔗'), ()=>toast(shareLink(), 4000)); };
 $('#startBtn').onclick = ()=>{ ac(); socket.emit('start'); };
 $('#botsBtn').onclick = ()=>{ ac(); socket.emit('addbots'); };
-const solo = mode=>{ ac(); const n=getName(); if(!n) return; if(isTouch && !fsEl() && fsSupported() && !isStandalone()) enterFs(); socket.emit('solo',{name:n,mode,token}); };
+const LV_HINT = {facil:'Robô distraída: erra de vez em quando 😊', medio:'Percebe quando você passa e tenta te prender 😐', dificil:'Conta as pedras, prende você e ajuda a parceira 😈'};
+let homeLevel = localStorage.getItem('dom_level') || 'medio';
+function paintLevels(){
+  document.querySelectorAll('[data-lv]').forEach(box=>{
+    const cur = box.dataset.lv==='room' ? (S && S.level) : homeLevel;
+    box.querySelectorAll('button').forEach(b=>b.classList.toggle('on', b.dataset.v===cur));
+  });
+  $('#lvlHintHome').textContent = LV_HINT[homeLevel];
+}
+document.querySelectorAll('[data-lv] button').forEach(b=>b.onclick=()=>{
+  if(b.parentElement.dataset.lv==='room'){ socket.emit('setlevel',{level:b.dataset.v}); }
+  else { homeLevel=b.dataset.v; localStorage.setItem('dom_level',homeLevel); }
+  paintLevels();
+});
+paintLevels();
+const solo = mode=>{ ac(); const n=getName(); if(!n) return; if(isTouch && !fsEl() && fsSupported() && !isStandalone()) enterFs(); socket.emit('solo',{name:n,mode,token,level:homeLevel}); };
 $('#solo2').onclick = ()=>solo(2);
 $('#solo4').onclick = ()=>solo(4);
 socket.on('kicked', d=>{
@@ -632,6 +661,7 @@ function renderScore(){
     d.appendChild(dots); return d;
   };
   const mid = el('div','mid'); mid.append(el('div','q','QUEDA'), el('div','p','● mãos\n★ partidas'));
+  if(S.seats.some(x=>x&&x.bot)) mid.appendChild(el('div','p', {facil:'🤖 Fácil',medio:'🤖 Médio',dificil:'🤖 Difícil'}[S.level]||''));
   mid.querySelector('.p').style.whiteSpace='pre';
   sc.append(mk(0), mid, mk(1));
 }

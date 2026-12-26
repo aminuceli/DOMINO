@@ -87,6 +87,7 @@ def make_room(code, n, password="", owner=""):
         "last_play": None, "last_bought": {}, "next_at": 0,
         "events": [], "last_seen": time.time(), "chat_at": {},
         "deadline": 0, "turn_total": 0, "turn_key": None, "strikes": {}, "private": False,
+        "level": "medio", "lacks": [set() for _ in range(n)],
     }
 
 
@@ -135,6 +136,7 @@ def deal(room):
     room["chain"] = []
     room["origin"] = 0
     room["last_action"] = None
+    room["lacks"] = [set() for _ in range(n)]   # números que cada um mostrou não ter (passou/comprou)
     room["passes"] = 0
     room["round_result"] = None
     room["last_play"] = None
@@ -180,6 +182,9 @@ def resolve_turn(room):
 def do_pass(room, s):
     if not must_pass(room, s) or room["turn"] != s:
         return
+    e = ends(room)
+    if e:
+        room["lacks"][s] |= {e[0], e[1]}
     room["passes"] += 1
     room["events"].append({"type": "pass", "seat": s})
     room["last_action"] = {"type": "pass", "seat": s}
@@ -253,6 +258,9 @@ def do_buy(room, seat, idx):
     room["hands"][seat].append(t)
     room["hands"][seat].sort()
     room["last_bought"][seat] = t
+    e = ends(room)
+    if e:
+        room["lacks"][seat] = {e[0], e[1]}   # comprou: não tinha essas pontas (o resto ele pode ter pego no monte)
     room["events"].append({"type": "buy", "seat": seat, "left": len(bone)})
     if not playable_idx(room, seat) and not bone:
         resolve_turn(room)  # comprou tudo e ainda não encaixa: passa
@@ -357,27 +365,100 @@ def bot_say(room, seat, kind, chance):
         room["events"].append({"type": "chat", "seat": seat, "kind": "msg", "text": RNG.choice(FALAS_ROBO[kind])})
 
 
-def choose_move(room, s):
-    """Estratégia: livra pedras pesadas e carroças, e tenta deixar pontas que ela ainda consegue jogar."""
+NIVEIS = {"facil": "Fácil", "medio": "Médio", "dificil": "Difícil"}
+ALL_TILES = [(a, b) for a in range(7) for b in range(a, 7)]
+
+
+def move_options(room, s):
+    """Todas as jogadas possíveis: (índice, lado, pedra, pontas que ficam)."""
     hand = room["hands"][s]
     e = ends(room)
-    best = None
+    out = []
     for i in playable_idx(room, s):
         t = hand[i]
-        rest = [x for j, x in enumerate(hand) if j != i]
         options = ["C"] if e is None else [sd for sd, v in (("L", e[0]), ("R", e[1])) if v in t]
+        if e is not None and e[0] == e[1]:
+            options = options[:1]
         for sd in options:
             if e is None:
                 new_ends = (t[0], t[1])
             else:
                 v = e[0] if sd == "L" else e[1]
-                out = t[1] if t[0] == v else t[0]
-                new_ends = (out, e[1]) if sd == "L" else (e[0], out)
-            score = t[0] + t[1] + (8 if t[0] == t[1] else 0)
-            score += 3 * sum(1 for x in rest if new_ends[0] in x or new_ends[1] in x)
-            score += RNG.random()
-            if best is None or score > best[0]:
-                best = (score, i, sd)
+                o = t[1] if t[0] == v else t[0]
+                new_ends = (o, e[1]) if sd == "L" else (e[0], o)
+            out.append((i, sd, t, new_ends))
+    return out
+
+
+def score_simple(room, s, i, t, new_ends):
+    """Base (nível fácil): livra pedras pesadas/carroças e deixa pontas que ela consegue jogar."""
+    rest = [x for j, x in enumerate(room["hands"][s]) if j != i]
+    sc = t[0] + t[1] + (8 if t[0] == t[1] else 0)
+    sc += 3 * sum(1 for x in rest if new_ends[0] in x or new_ends[1] in x)
+    return sc, rest
+
+
+def score_hard(room, s, i, t, new_ends, rest):
+    """Nível difícil: conta pedras, usa os passes dos outros, protege a parceira e pensa no trancado."""
+    n = room["n"]
+    nxt = (s + 1) % n
+    partner = (s + 2) % n if n == 4 else None
+    seen = {tuple(sorted(x)) for x in room["chain"]} | {tuple(sorted(t))} | {tuple(sorted(x)) for x in rest}
+    unknown = [x for x in ALL_TILES if x not in seen]           # pedras que podem estar com os outros/no monte
+    cnt = lambda v: sum(1 for x in unknown if v in x)
+    vals = set(new_ends)
+    sc = 0.0
+    # 1) prender o próximo adversário
+    lack = room["lacks"][nxt]
+    can_next = [v for v in vals if v not in lack and cnt(v) > 0]
+    if not can_next:
+        sc += 14 if not room["boneyard"] else 6           # ele vai passar (ou ter que comprar)
+    else:
+        sc -= 9 * sum(cnt(v) for v in can_next) / max(1, len(unknown))
+    if len(room["hands"][nxt]) <= 2 and can_next:
+        sc -= 8 * (3 - len(room["hands"][nxt]))           # adversário quase batendo: segura ele
+    # 2) não prender a parceira (2x2)
+    if partner is not None:
+        lp = room["lacks"][partner]
+        if any(v not in lp and cnt(v) > 0 for v in vals):
+            sc += 3
+        else:
+            sc -= 5
+        if len(room["hands"][partner]) <= 2 and any(v not in lp and cnt(v) > 0 for v in vals):
+            sc += 6                                         # parceira quase batendo: abre caminho
+    # 3) ser "dona" do número: segurar pontas que só ela tem
+    for v in vals:
+        mine = sum(1 for x in rest if v in x)
+        if mine and cnt(v) == 0:
+            sc += 4                                         # só ela tem esse número
+    # 4) preparar a batida
+    if len(rest) == 1 and (new_ends[0] in rest[0] or new_ends[1] in rest[0]):
+        sc += 12
+    # 5) trancado: só tranca se estiver ganhando nos pontos
+    if all(cnt(v) == 0 for v in vals) and not any(v in x for x in rest for v in vals):
+        avg = sum(a + b for a, b in unknown) / len(unknown) if unknown else 0
+        opp = [j for j in range(n) if team_of(j) != team_of(s)]
+        opp_est = sum(len(room["hands"][j]) for j in opp) * avg
+        my_est = pts(rest) + (len(room["hands"][partner]) * avg if partner is not None else 0)
+        sc += 30 if my_est < opp_est - 2 else -30
+    return sc
+
+
+def choose_move(room, s):
+    level = room.get("level", "medio")
+    best = None
+    for i, sd, t, new_ends in move_options(room, s):
+        base, rest = score_simple(room, s, i, t, new_ends)
+        if level == "facil":
+            sc = base + RNG.random() * 9                    # erra bastante de propósito
+        elif level == "medio":
+            sc = base + RNG.random() * 2
+            if not any(v not in room["lacks"][(s + 1) % room["n"]] for v in set(new_ends)):
+                sc += 8                                     # percebe quem passou e tenta prender
+        else:
+            sc = base * 0.6 + score_hard(room, s, i, t, new_ends, rest) + RNG.random() * 0.3
+        if best is None or sc > best[0]:
+            best = (sc, i, sd)
     return best[1], (None if best[2] == "C" else best[2])
 
 
@@ -550,6 +631,7 @@ def state_for(room, token):
     st = room["state"]
     d = {
         "code": room["code"], "n": room["n"], "state": st, "me": me, "locked": bool(room["password"]),
+        "level": room.get("level", "medio"),
         "seats": [public_seat(room, i) for i in range(room["n"])],
         "maos": room["maos"], "partidas": room["partidas"],
         "metaMaos": MAOS_PARA_PARTIDA, "metaPartidas": PARTIDAS_PARA_QUEDA,
@@ -721,6 +803,8 @@ def on_solo(data):
         name = clean_name(data.get("name"))
         room = make_room(code, n, "", name)
         room["private"] = True
+        if data.get("level") in NIVEIS:
+            room["level"] = data["level"]
         ROOMS[code] = room
         seat_player(room, token, name, request.sid)
         room["seats"][0]["owner"] = is_owner(data.get("name"))
@@ -743,6 +827,17 @@ def on_addbots():
         for i, s in enumerate(room["seats"]):
             if s is None:
                 room["seats"][i] = make_bot(room)
+        broadcast(room)
+
+
+@socketio.on("setlevel")
+def on_setlevel(data):
+    with LOCK:
+        room, token, seat = current(request.sid)
+        lv = (data or {}).get("level")
+        if not room or seat is None or room["state"] != "lobby" or lv not in NIVEIS:
+            return
+        room["level"] = lv
         broadcast(room)
 
 
